@@ -1,0 +1,743 @@
+# Orkestria — Architecture & Implementation Specification v1.0
+
+**Product:** AI-assisted Business Workflow Automation Platform  
+**Status:** MVP design baseline — ready for implementation
+**Repository:** `orkestria` (single monorepo)
+**Document role:** Technical source of truth for architecture and implementation constraints  
+**Backend:** Go  
+**Frontend:** React + Vite + TypeScript  
+**Persistence:** PostgreSQL  
+**Architecture:** Modular monolith, hexagonal boundaries  
+**MVP execution model:** Sequential DAG traversal, durable PostgreSQL job queue, concurrent workers across separate executions
+
+---
+
+## 0. Product boundary
+
+Orkestria is a portfolio-grade, demonstrable platform for designing, executing and monitoring business workflows. Users create workflows visually or ask an AI assistant to draft one. A deterministic engine validates and executes the resulting workflow. AI may classify or extract information inside explicitly configured nodes; it does not autonomously publish workflows or execute arbitrary code.
+
+Orkestria is **not** a clone of n8n, Zapier or Make. The MVP focuses on a smaller, well-engineered workflow engine, a useful visual builder, reliable execution history and controlled AI/MCP integration.
+
+### Primary demo scenario
+
+A business receives a lead through a webhook. Orkestria validates required data, classifies the message using an AI node, routes it through a condition, sends data to a controlled HTTP endpoint and records the complete execution history.
+
+### MVP non-goals
+
+- Hundreds of native integrations.
+- Arbitrary JavaScript, Python, shell or user code execution.
+- Cycles, loops, joins, parallel branches inside one workflow or subworkflows.
+- Fully autonomous agents.
+- Billing, subscriptions or commercial multi-tenancy administration.
+- Production-grade high availability.
+- Publicly exposed paid LLM credentials.
+
+---
+
+## 1. Architecture decisions (baseline)
+
+| ID | Decision | Reason |
+|---|---|---|
+| ADR-001 | Modular monolith with hexagonal boundaries | Strong separation without microservice operations overhead. |
+| ADR-002 | PostgreSQL is the system of record and MVP job queue | Avoid Redis and additional hosting costs initially. |
+| ADR-003 | Workflow definitions are immutable, numbered versions | An execution always refers to the exact definition it used. |
+| ADR-004 | MVP workflows are DAGs with one trigger and no joins/cycles | Predictable validation and execution semantics. |
+| ADR-005 | One node at a time per execution; multiple executions can run concurrently | Easier consistency, recovery and debugging. |
+| ADR-006 | At-least-once job processing with idempotency controls | Exactly-once external side effects cannot be guaranteed. |
+| ADR-007 | LLM access goes through an AIProvider port | Gemini, Ollama and Mock can be swapped without changing domain logic. |
+| ADR-008 | MCP uses the official Go SDK and stdio transport for MVP | Local Claude Desktop integration without exposing a public MCP endpoint. |
+| ADR-009 | No public demo request may spend the owner's API credits | Public demo uses MockAIProvider and controlled sample workflows. |
+| ADR-010 | HTTP action uses an egress adapter with SSRF protections | User-configurable HTTP requests are a security boundary. |
+
+These decisions are the MVP baseline. Changes require a short Architecture Decision Record (ADR) explaining the reason and impact.
+
+---
+
+## 2. Domain model
+
+### 2.1 Workspace
+
+A workspace is the tenant/security boundary. All business data belongs to exactly one workspace. MVP supports a simple workspace with owner/editor/viewer roles; it does not implement enterprise organization hierarchies.
+
+### 2.2 Workflow
+
+A workflow is the named automation container. It owns immutable versions and may point to one published version. Lifecycle states:
+
+- `DRAFT`: no published version yet.
+- `ACTIVE`: a published version exists and new executions are accepted.
+- `PAUSED`: published version is retained, but new executions are rejected.
+- `ARCHIVED`: read-only; new executions are rejected.
+
+Allowed lifecycle transitions:
+
+- Create -> `DRAFT`.
+- `DRAFT` -> `ACTIVE` by publishing a version.
+- `ACTIVE` -> `PAUSED`.
+- `PAUSED` -> `ACTIVE`.
+- `DRAFT`, `ACTIVE` or `PAUSED` -> `ARCHIVED`.
+- Archived workflows cannot be reactivated in MVP.
+
+Pausing or archiving prevents new runs; existing executions continue unless explicitly cancelled.
+
+### 2.3 WorkflowVersion
+
+A saved workflow definition is an immutable snapshot with a monotonically increasing `version_number`. Saving edits creates a new version. Publishing changes the workflow's `published_version_id` pointer; it does not mutate a version. Existing executions keep their original `workflow_version_id`.
+
+### 2.4 NodeDefinition
+
+A node is one typed step in a versioned graph. It has:
+
+- Stable `id` unique inside the version.
+- `type` such as `action.http` or `ai.classify`.
+- `config` validated by the node registry.
+- `position` for editor layout only; never used by the engine.
+
+The node registry is the source of truth for supported types, configuration validation, input/output contracts and execution behavior.
+
+### 2.5 EdgeDefinition
+
+An edge connects one node output port to another node input. It has `source_node_id`, `source_port` and `target_node_id`. Every non-trigger node has at most one incoming edge in MVP. Condition nodes expose `true` and `false` ports; all other nodes expose `next`.
+
+### 2.6 WorkflowExecution
+
+A concrete run of a specific immutable version. It stores trigger type/input, lifecycle status, timestamps and final output. It must not read the current workflow definition after it starts; it uses the referenced version snapshot.
+
+### 2.7 NodeExecution
+
+One reached node during one workflow execution. It stores node id/type, status, input/output, error details, attempt count and timestamps. Because MVP has no loops, `(execution_id, node_id)` is unique.
+
+### 2.8 ExecutionJob
+
+A durable queue item for a NodeExecution. PostgreSQL stores availability, status and worker lease. Jobs are claimed with transactional row locking (`FOR UPDATE SKIP LOCKED`).
+
+### 2.9 ExecutionEvent
+
+Append-only event/audit record describing execution lifecycle changes, node transitions, retries, failures and cancellation.
+
+### 2.10 Connection
+
+A workspace-scoped integration credential. Workflow node configuration references a `connection_id`; it never stores secret values. Credentials are encrypted at rest and redacted from logs and API responses.
+
+### 2.11 MCP token
+
+A personal access token for a local MCP client. Only a hash is stored. Tokens have explicit scopes, expiry and revocation.
+
+---
+
+## 3. Workflow graph rules and schema
+
+### 3.1 Graph constraints
+
+MVP limits:
+
+- Exactly one trigger node per workflow.
+- Trigger node has no incoming edge and is the graph root.
+- Maximum 25 nodes and 30 edges per version.
+- No cycles (DAG only).
+- All nodes must be reachable from the trigger.
+- Each node may have at most one incoming edge; joins are not supported.
+- Non-condition nodes have zero or one outgoing edge through `next`.
+- Condition nodes have exactly two outgoing edges: one `true`, one `false`.
+- A branch may terminate without a further node.
+- No arbitrary code/script node.
+
+References may only point to outputs of ancestor nodes on the same path. A reference to an unexecuted or sibling-branch node is invalid. The validator checks ancestry at publish time; runtime resolution still checks availability and type.
+
+### 3.2 Definition envelope
+
+```json
+{
+  "schema_version": "1.0",
+  "nodes": [
+    {
+      "id": "trigger_01",
+      "type": "trigger.webhook",
+      "config": {},
+      "position": { "x": 80, "y": 120 }
+    },
+    {
+      "id": "classify_01",
+      "type": "ai.classify",
+      "config": {
+        "input": {
+          "kind": "reference",
+          "node_id": "trigger_01",
+          "path": "/body/message"
+        },
+        "categories": ["sales", "support"]
+      },
+      "position": { "x": 360, "y": 120 }
+    }
+  ],
+  "edges": [
+    {
+      "id": "edge_01",
+      "source_node_id": "trigger_01",
+      "source_port": "next",
+      "target_node_id": "classify_01"
+    }
+  ]
+}
+```
+
+`position` is editor metadata. The backend may preserve it, but it must not affect graph execution.
+
+### 3.3 Safe ValueExpression
+
+No `eval`, JavaScript, templates with arbitrary expressions, or generated code. Dynamic values use a constrained expression AST:
+
+```json
+{ "kind": "literal", "value": "hello" }
+{ "kind": "reference", "node_id": "trigger_01", "path": "/body/email" }
+{ "kind": "operation", "name": "lowercase", "args": [
+    { "kind": "reference", "node_id": "trigger_01", "path": "/body/email" }
+] }
+```
+
+Supported operations in MVP: `trim`, `lowercase`, `uppercase`, `to_string`, `to_number`, `concat`. Maximum expression depth: 5. Any other operation is rejected.
+
+References use JSON Pointer paths (RFC 6901 style), not free-form code. The resolver only reads outputs of nodes that completed successfully on the current execution path.
+
+---
+
+## 4. Node contracts
+
+Every node runner receives an execution context and resolved inputs, then returns a JSON object plus an output port. Runners do not own HTTP routing, authentication or database transactions. They use injected ports/adapters for external services.
+
+### 4.1 Common behavior
+
+- Each node type has a config schema and a declared output schema.
+- Inputs are resolved before calling the runner.
+- Output must be valid JSON and pass the node's output validation.
+- Errors are typed as validation, permanent, retryable or cancelled.
+- Secrets are referenced by `connection_id`, never embedded in node config.
+- Logs redact authorization headers, tokens, passwords and configured secret fields.
+
+### 4.2 `trigger.manual`
+
+Config: empty.  
+Trigger input: JSON payload supplied by authenticated manual execution endpoint.  
+Output: `{ "payload": <input>, "trigger_type": "manual", "received_at": "RFC3339" }`.  
+Outgoing port: `next`.
+
+### 4.3 `trigger.webhook`
+
+Config: empty; endpoint and secret are managed outside the immutable graph in `workflow_webhook_endpoints`.  
+Input: HTTP request with maximum 256 KiB body.  
+Authentication: `X-Orkestria-Webhook-Secret` checked against a stored SHA-256 hash using constant-time comparison.  
+Optional deduplication: `Idempotency-Key`; duplicate key for the same endpoint returns the original execution.  
+Output: `{ "body": <JSON>, "query": <allowlisted query>, "headers": <allowlisted non-sensitive headers>, "received_at": "RFC3339" }`.  
+Outgoing port: `next`.
+
+### 4.4 `action.http`
+
+Config:
+
+- `method`: `GET`, `POST`, `PUT`, `PATCH` or `DELETE`.
+- `url`: static URL; dynamic URL expressions are not supported in MVP.
+- `headers`: non-sensitive static values or ValueExpressions.
+- `body`: optional JSON/ValueExpression.
+- `connection_id`: optional reference to encrypted credentials.
+- `timeout_ms`: default 10,000; hard maximum 15,000.
+- `retry_policy`: optional bounded override.
+
+Output: `{ "status_code": number, "headers": <allowlisted response headers>, "body": <bounded parsed JSON/text> }`.  
+Response body limit: 1 MiB. Redirects are disabled by default; if enabled later, each hop must pass egress validation.  
+Retry only network errors, 429 and selected 5xx responses. POST is not retried unless an explicit idempotency strategy is configured.  
+Production egress blocks loopback, private, link-local, metadata and reserved IP ranges; DNS results are checked and rechecked to mitigate DNS rebinding. Public demo only allows configured test endpoints.
+
+### 4.5 `data.transform`
+
+Config: `fields`, a map of output field names to ValueExpressions.  
+Output: JSON object containing the mapped fields.  
+Only the safe ValueExpression operations defined above are available; no scripting.
+
+### 4.6 `logic.condition`
+
+Config:
+
+- `left`: ValueExpression.
+- `operator`: `equals`, `not_equals`, `contains`, `greater_than`, `greater_or_equal`, `less_than`, `less_or_equal`, `exists`, `not_exists`.
+- `right`: required except for `exists`/`not_exists`.
+
+Output: `{ "matched": true|false }`.  
+Output port: exactly one of `true` or `false`.  
+Type-incompatible comparisons produce validation/permanent errors; they do not silently coerce arbitrary values.
+
+### 4.7 `ai.classify`
+
+Config:
+
+- `input`: ValueExpression resolving to text or JSON serializable content.
+- `categories`: 2–10 unique allowed category strings.
+- `instruction`: optional short task instruction.
+
+Output: `{ "category": string, "confidence": number, "rationale": string }`.  
+The returned category must match one of the configured categories; confidence must be in `[0,1]`. Invalid structured output fails the node. A downstream condition can route low-confidence results to human review. The LLM never chooses an arbitrary workflow branch itself.
+
+### 4.8 `ai.extract`
+
+Config:
+
+- `input`: ValueExpression.
+- `fields`: list of `{ name, type, description, required }`, with type limited to `string`, `number`, `boolean` in MVP.
+
+Output: `{ "data": <validated object>, "missing_fields": [string] }`.  
+Output must validate against a schema built from the configured fields. Missing required data is reported; it is not fabricated.
+
+### 4.9 Retry defaults
+
+`max_attempts` means total attempts, including the initial attempt. Default: 3. Exponential backoff with jitter; default initial delay 1 second, maximum delay 30 seconds. Maximum override: 3 attempts. Retry only typed transient errors. Invalid node config, invalid model output, authentication errors and most 4xx responses are permanent failures.
+
+---
+
+## 5. Execution lifecycle and worker semantics
+
+### 5.1 WorkflowExecution states
+
+- `QUEUED`
+- `RUNNING`
+- `CANCEL_REQUESTED`
+- `SUCCEEDED`
+- `FAILED`
+- `CANCELLED`
+
+Transitions:
+
+- `QUEUED -> RUNNING` when a worker starts the trigger node.
+- `RUNNING -> SUCCEEDED` when the selected path reaches a terminal node successfully.
+- `RUNNING -> FAILED` when a permanent/exhausted node failure occurs.
+- `QUEUED -> CANCELLED` when cancelled before work starts.
+- `RUNNING -> CANCEL_REQUESTED -> CANCELLED` for cooperative cancellation between nodes or via context cancellation for an in-flight node.
+- Terminal states cannot transition again.
+
+### 5.2 NodeExecution states
+
+- `QUEUED`
+- `RUNNING`
+- `RETRY_WAIT`
+- `SUCCEEDED`
+- `FAILED`
+- `CANCELLED`
+
+A node execution is created only when its path is selected. Nodes on the unselected condition branch are not created and are not marked as failed/skipped.
+
+### 5.3 ExecutionJob states
+
+- `QUEUED`
+- `RUNNING`
+- `COMPLETED`
+- `DEAD`
+
+A job has a worker lease (`locked_by`, `locked_until`). Expired running leases can be reclaimed. A unique constraint on `node_execution_id` prevents duplicate job records for one node execution; retries reuse the same job row.
+
+### 5.4 Worker algorithm
+
+1. Claim one eligible job in a short transaction using `FOR UPDATE SKIP LOCKED`.
+2. Set job `RUNNING`, set lease, increment attempts, set NodeExecution `RUNNING`; transition WorkflowExecution from `QUEUED` to `RUNNING` if needed.
+3. Commit before calling external services.
+4. Resolve inputs from successful ancestor NodeExecution outputs.
+5. Execute the node outside the DB transaction with context timeout.
+6. In a new transaction, persist result/event and mark job complete.
+7. Select the outgoing edge (`next`, `true` or `false`). If present, atomically create the next NodeExecution and ExecutionJob. If absent, mark WorkflowExecution `SUCCEEDED`.
+8. On retryable failure, set NodeExecution `RETRY_WAIT`, job `QUEUED`, and future `available_at`; on exhausted/permanent failure mark node/job/workflow failed.
+9. A background reaper finds expired leases and returns eligible jobs to `QUEUED` or marks them dead according to policy.
+
+Workers must use bounded concurrency. Initial local configuration: 2 workers, configurable by environment and capped in the public demo.
+
+### 5.5 Delivery guarantee and idempotency
+
+The queue is at-least-once. A worker may perform an external side effect and crash before persisting success; the same node may run again after lease expiry. Exactly-once external execution is not promised.
+
+Orkestria provides a stable idempotency key per NodeExecution and may pass it to external services when configured. Users are warned that non-idempotent HTTP POST operations can be repeated after ambiguous failures. The engine must never claim exactly-once semantics.
+
+### 5.6 Runtime limits
+
+- Maximum workflow nodes: 25.
+- Maximum edges: 30.
+- Maximum workflow runtime: 10 minutes.
+- Default HTTP node timeout: 10 seconds; hard max 15 seconds.
+- AI node timeout: 30 seconds.
+- Maximum webhook body: 256 KiB.
+- Maximum HTTP response body: 1 MiB.
+- Maximum expression depth: 5.
+- Maximum AI categories: 10.
+- Maximum worker concurrency in demo: 2.
+
+All limits are configurable from server settings but cannot be raised by public demo users.
+
+---
+
+## 6. Persistence model
+
+Use UUID primary keys. Use `timestamptz` for all timestamps and UTC in storage. Use JSONB only for workflow definition/config, trigger payloads, node inputs/outputs and event payloads where the shape is variable. Relational identity and ownership remain in normal columns.
+
+### 6.1 Tables
+
+**users**
+- `id`, `email` (unique, normalized), `password_hash`, `created_at`, `updated_at`, `disabled_at`.
+
+**workspaces**
+- `id`, `name`, `created_at`.
+
+**workspace_members**
+- `workspace_id`, `user_id`, `role` (`owner`, `editor`, `viewer`), `created_at`; composite unique/PK.
+
+**workflows**
+- `id`, `workspace_id`, `name`, `description`, `status`, `published_version_id` nullable, `created_by`, `created_at`, `updated_at`.
+
+**workflow_versions**
+- `id`, `workflow_id`, `version_number`, `schema_version`, `definition` JSONB, `created_by`, `created_at`, `published_at` nullable; unique `(workflow_id, version_number)`.
+
+**workflow_webhook_endpoints**
+- `id`, `workspace_id`, `workflow_id`, `trigger_node_id`, `public_id` unique, `secret_hash`, `enabled`, `created_at`, `updated_at`.
+
+**connections**
+- `id`, `workspace_id`, `name`, `provider`, `auth_type`, `encrypted_payload` BYTEA, `key_version`, `created_by`, `created_at`, `updated_at`.
+
+**workflow_executions**
+- `id`, `workspace_id`, `workflow_id`, `workflow_version_id`, `webhook_endpoint_id` nullable, `trigger_type`, `status`, `trigger_payload` JSONB, `final_output` JSONB nullable, `idempotency_key` nullable, `created_at`, `started_at` nullable, `finished_at` nullable, `cancel_requested_at` nullable.
+
+**node_executions**
+- `id`, `execution_id`, `node_id`, `node_type`, `status`, `attempt_count`, `input_data` JSONB, `output_data` JSONB nullable, `error_data` JSONB nullable, `created_at`, `started_at` nullable, `finished_at` nullable; unique `(execution_id, node_id)`.
+
+**execution_jobs**
+- `id`, `node_execution_id` unique, `status`, `available_at`, `locked_by` nullable, `locked_until` nullable, `attempt_count`, `last_error` JSONB nullable, `created_at`, `updated_at`.
+
+**execution_events**
+- `id`, `execution_id`, `node_execution_id` nullable, `event_type`, `payload` JSONB, `occurred_at`; append-only.
+
+**mcp_tokens**
+- `id`, `workspace_id`, `name`, `token_hash`, `scopes` text array/JSONB, `expires_at`, `revoked_at` nullable, `created_at`, `last_used_at` nullable.
+
+**auth_sessions** (optional only if refresh sessions are implemented; do not add unless required)
+- Not required for MVP if short-lived bearer JWT is used.
+
+### 6.2 Important constraints and indexes
+
+- Unique normalized email.
+- Unique `(workspace_id, user_id)` membership.
+- Unique `(workflow_id, version_number)`.
+- Unique `(execution_id, node_id)`.
+- Unique `execution_jobs.node_execution_id`.
+- Partial unique idempotency index for webhook executions on `(webhook_endpoint_id, idempotency_key)` when both are non-null.
+- Index queue on `(status, available_at)` and lease on `(status, locked_until)`.
+- Index executions by `(workspace_id, created_at DESC)` and `(workflow_id, created_at DESC)`.
+- Index node executions by `(execution_id, created_at)`.
+- Index execution events by `(execution_id, occurred_at)`.
+- All tenant-scoped reads/updates include `workspace_id` authorization checks in application code. Never trust workspace_id supplied by the client without membership validation.
+
+The implementation must define foreign keys and deletion behavior explicitly. Published versions and executions are retained; deleting a workflow is archive-only in MVP. Connections cannot be deleted while referenced by an active workflow version unless the workflow is updated/paused.
+
+---
+
+## 7. Authentication and authorization
+
+MVP does not include public self-service registration, email verification or password reset. A local bootstrap command creates an owner account. A seeded public demo account may be read-only.
+
+- Password hashing: Argon2id using a maintained Go library.
+- API auth: short-lived signed bearer JWT (15–30 minutes); no refresh flow in MVP to reduce scope.
+- Workspace roles: `owner`, `editor`, `viewer`.
+- Owner: manage members, connections, MCP tokens, workflows and publishing.
+- Editor: create/edit/publish workflows and execute them; cannot manage workspace secrets/tokens.
+- Viewer: read workflows and executions only.
+- Public demo account: viewer permissions plus narrowly scoped sample-run capability using MockAI and a fixed allowlisted demo workflow; no arbitrary HTTP egress, webhooks or connection management.
+- MCP tokens: random high-entropy token shown once; only SHA-256 hash stored; scopes are `workflows:read`, `executions:read`, `executions:run`; revoke and expiry supported.
+
+Every API and MCP tool checks workspace membership and required scope. The workspace context is derived from authenticated identity, not accepted blindly from request payloads.
+
+---
+
+## 8. REST API contract (MVP)
+
+Base path: `/api/v1`.
+
+### Auth
+- `POST /auth/login` — email/password, returns short-lived access token.
+- `GET /auth/me` — current user and workspace role.
+
+### Workflows
+- `POST /workflows` — create workflow and first immutable version.
+- `GET /workflows` — list workspace workflows.
+- `GET /workflows/{workflowId}` — workflow metadata and latest/published definition.
+- `POST /workflows/{workflowId}/versions` — validate and create a new immutable version.
+- `POST /workflows/{workflowId}/publish` — publish a specific version; activate workflow.
+- `POST /workflows/{workflowId}/pause` — stop accepting new executions.
+- `POST /workflows/{workflowId}/archive` — archive workflow.
+
+### Executions
+- `POST /workflows/{workflowId}/executions` — run published version manually; returns `202 Accepted` with execution id.
+- `GET /executions/{executionId}` — status and summary.
+- `GET /executions/{executionId}/nodes` — node execution list and outputs/errors, redacted.
+- `GET /executions/{executionId}/events` — execution event timeline.
+- `POST /executions/{executionId}/cancel` — request cancellation.
+
+### Webhooks
+- `POST /hooks/{publicId}` — public trigger endpoint; requires `X-Orkestria-Webhook-Secret`; optional `Idempotency-Key`.
+- Webhook endpoint secret create/rotate is an authenticated workflow management operation. Secret is displayed only once.
+
+### AI
+- `POST /ai/workflow-drafts` — prompt + allowed node catalog -> proposed workflow definition, warnings and explanation. Does not save, publish or execute the result.
+
+### Connections
+- `POST /connections`, `GET /connections`, `PATCH /connections/{id}`, `DELETE /connections/{id}` — owner only; secrets are write-only and masked on reads.
+
+### MCP tokens
+- `POST /mcp-tokens` — create token with scopes/expiry; raw token returned once.
+- `GET /mcp-tokens` — metadata only.
+- `DELETE /mcp-tokens/{id}` — revoke.
+
+### Health
+- `GET /healthz` — process alive.
+- `GET /readyz` — database and required dependencies ready.
+
+All endpoints use consistent JSON error envelopes with stable error codes, request id/correlation id and field-level validation details where safe. Use `202 Accepted` for asynchronous execution creation.
+
+---
+
+## 9. AI architecture and cost safety
+
+### 9.1 AIProvider port
+
+The application depends on a provider interface, not directly on Gemini/Ollama SDKs. Required operations:
+
+- `GenerateWorkflowDraft(ctx, request) -> draft + explanation`.
+- `Classify(ctx, request) -> structured classification`.
+- `Extract(ctx, request) -> structured fields`.
+
+Implementations:
+- `GeminiProvider`: development/local use only, Free Tier model configured through environment.
+- `OllamaProvider`: optional local alternative.
+- `MockAIProvider`: deterministic fixtures for tests and public demo.
+
+Provider selection is server-side configuration. Public users cannot choose a provider or supply prompts that reach the owner's paid credentials.
+
+### 9.2 AI safety rules
+
+- Use structured JSON outputs and validate them against application schemas.
+- Never trust model-provided node types, URLs, connection IDs or permissions without validation.
+- AI-generated workflow is a draft only; user must review, save and publish explicitly.
+- AI nodes cannot execute tools or arbitrary actions themselves.
+- Do not log full prompts or sensitive input by default.
+- Apply timeouts, input size limits and bounded token/output budgets.
+- Invalid structured output is a permanent node failure in MVP; do not retry indefinitely.
+
+### 9.3 Cost policy
+
+- Public deployment uses only MockAIProvider.
+- Gemini API key is local development secret only and never deployed to a public environment.
+- Ollama is optional and not required for development on low-spec hardware.
+- Unit/integration tests use mocks; they must not call an external LLM.
+- No public request may charge the project owner's API account.
+
+---
+
+## 10. MCP design
+
+MVP provides a local MCP server using the official Go SDK with **stdio transport**, configured in Claude Desktop. This avoids exposing a remote MCP endpoint publicly while still demonstrating real MCP integration.
+
+The MCP process authenticates using a personal Orkestria MCP token and calls the same application use cases/authorization layer. It must not bypass business rules or access repositories directly from tool handlers.
+
+Initial tools:
+
+| Tool | Scope | Behavior |
+|---|---|---|
+| `list_workflows` | `workflows:read` | List workflows visible to token workspace. |
+| `get_workflow` | `workflows:read` | Read metadata and published definition. |
+| `get_execution_status` | `executions:read` | Read execution status/summary. |
+| `get_execution_logs` | `executions:read` | Read redacted node/event history. |
+| `execute_workflow` | `executions:run` | Request execution of an active, authorized workflow; never bypasses workflow permissions or demo restrictions. |
+
+MCP tool schemas must be strict and bounded. Tool descriptions explain side effects. Read tools are preferred. Execute requires explicit user action in the MCP client and a token with `executions:run`.
+
+A future remote MCP transport can use Streamable HTTP, but it is out of scope for MVP and would require transport-specific authentication, Origin validation and additional abuse controls. The official Go SDK supports current and prior protocol revisions; pin a released SDK version and test against the Claude Desktop client actually used. See the official SDK and transport specifications:
+- https://github.com/modelcontextprotocol/go-sdk
+- https://github.com/modelcontextprotocol/modelcontextprotocol/tree/main/docs/specification
+
+---
+
+## 11. Security requirements
+
+- Argon2id password hashing.
+- JWT signing key from environment/secret manager; never committed.
+- MCP token stored hashed; raw token shown once.
+- Connection credentials encrypted at rest using authenticated encryption (AES-256-GCM); encryption key supplied via environment and versioned for rotation.
+- Redact authorization, cookie, API key and secret values from logs and execution history.
+- Validate workspace membership on every access.
+- Request body limits and rate limits on login, AI draft generation, execution and webhooks.
+- SSRF-protected HTTP egress adapter; public demo only allows fixed endpoints.
+- No redirects for HTTP action in MVP.
+- Restrict methods and response sizes/timeouts.
+- CORS allowlist for deployed frontend origin.
+- Security headers and HTTPS in deployment.
+- Public demo is read-only except for fixed mock/sample executions; arbitrary workflow execution, webhooks and connections are disabled.
+- Never expose Gemini API key or other provider secrets to browser or public deployment.
+
+---
+
+## 12. Observability, retention and operational limits
+
+- Structured JSON logs with request id, execution id, workflow id and node execution id.
+- Never log secrets or full sensitive payloads.
+- `/healthz` and `/readyz` endpoints.
+- Execution event timeline for user-facing traceability.
+- Initial retention target: 7 days for detailed execution payloads/events in demo; retain workflow metadata and version definitions. Retention is configurable and should be implemented as a cleanup job.
+- Initial worker concurrency: 2 in demo, configurable locally.
+- Maximum workflow runtime: 10 minutes.
+- Public demo rate limits and per-account execution quotas are server-enforced.
+
+---
+
+## 13. Suggested Go module boundaries
+
+The implementation must choose idiomatic Go package boundaries and avoid excessive layering. Proposed layout:
+
+```text
+cmd/
+  api/                 # HTTP API entry point
+  worker/              # optional separate process; may initially run in same binary
+  mcp/                 # stdio MCP server entry point
+internal/
+  domain/
+    workflow/
+    execution/
+    identity/
+    connection/
+  application/
+    workflow/
+    execution/
+    ai/
+    mcp/
+  ports/
+    repository/
+    queue/
+    ai/
+    httpclient/
+    clock/
+  adapters/
+    http/
+    postgres/
+    worker/
+    ai/gemini/
+    ai/ollama/
+    ai/mock/
+    mcp/                # SDK server and tool handlers
+    security/
+  platform/
+    config/
+    logging/
+    observability/
+migrations/
+```
+
+This is a starting proposal, not a mandate to create a package for every noun. Keep packages cohesive, avoid import cycles and keep domain independent from HTTP, PostgreSQL, SDKs and provider clients. If worker is initially in the API process, keep its startup/lifecycle separable so it can be split later.
+
+Frontend proposed layout:
+
+```text
+src/
+  app/
+  features/
+    auth/
+    workflows/
+    workflow-editor/
+    executions/
+    ai-assistant/
+    connections/
+  components/
+  lib/
+  api/
+  types/
+```
+
+React Flow node components and visual state must be separated from the backend workflow schema. Define explicit mapping/serialization between editor graph and API definition.
+
+---
+
+## 14. Quality gates
+
+A milestone is not complete until:
+
+- `go test ./...` passes.
+- Go formatting and static analysis pass (`gofmt`, `go vet`; linter selected by repository setup).
+- Frontend lint, typecheck and tests pass.
+- Migration up/down behavior is tested where supported.
+- Critical use cases have unit tests.
+- Repository and worker behavior have integration tests against PostgreSQL (test container or local service), without real LLM calls.
+- Workflow validator tests cover invalid graphs, cycles, unreachable nodes, wrong ports and invalid references.
+- Worker tests cover retry, lease expiry, cancellation, duplicate job prevention and crash recovery semantics.
+- API tests cover tenant isolation and authorization.
+- AI tests use MockAIProvider and invalid JSON fixtures.
+- MCP tests cover tool schema, scopes and authorization.
+- Docker Compose starts the system locally.
+- GitHub Actions runs formatting, linting, tests and builds.
+- README includes setup, environment variables, demo mode, architecture diagrams, limitations and screenshots.
+
+Do not claim exactly-once execution, production-grade availability or real AI in the public demo when using mocks. Clearly label simulated capabilities.
+
+---
+
+## 15. Implementation order
+
+Implement in small vertical milestones. Do not generate the entire project in one request.
+
+### Milestone 0 — Repository foundation
+- Initialize Go module and React/Vite/TypeScript app.
+- Add formatter/linter/test commands.
+- Add Docker Compose with PostgreSQL.
+- Add configuration loading and structured logging.
+- Add GitHub Actions baseline.
+- Add health/readiness endpoints.
+- No business features yet.
+
+### Milestone 1 — Domain and workflow authoring
+- Implement domain types and invariants.
+- Implement graph/node registry and schema validation.
+- Add database migrations/repositories.
+- Create and version workflows.
+- Publish/pause/archive lifecycle.
+- Unit and integration tests.
+
+### Milestone 2 — Execution engine
+- Execution and node execution state machines.
+- Durable PostgreSQL queue and worker lease.
+- Trigger manual and webhook.
+- Data transform and condition nodes.
+- Execution history/events.
+- Retry, idempotency, cancellation and recovery tests.
+
+### Milestone 3 — HTTP integration and UI
+- SSRF-safe HTTP egress adapter and action.http.
+- React dashboard and React Flow editor.
+- Node configuration forms and API contract integration.
+- Execution timeline/history view.
+
+### Milestone 4 — AI and MCP
+- AIProvider port, Mock, Gemini and optional Ollama adapters.
+- AI classify/extract nodes.
+- Workflow draft generation + validation + approval flow.
+- Local stdio MCP server and scoped tools.
+- Tests with mocks only.
+
+### Milestone 5 — Demo hardening and deployment
+- Seeded read-only demo workspace.
+- MockAI-only public mode; fixed sample workflow runs.
+- Disable arbitrary HTTP egress, webhooks and user connections in public demo.
+- Rate limits and quotas.
+- Docker production build, CI checks and free-tier deployment.
+- README, screenshots and demo walkthrough.
+
+Each milestone must end with a short summary of changed files, commands run, test results, known limitations and a proposed next milestone. Do not proceed to the next milestone until the current one passes its quality gate.
+
+---
+
+## 16. Open implementation notes (not blockers)
+
+- Choose a maintained Go router and database library based on project needs; keep choices conventional and documented.
+- Use database migrations with a versioned migration tool.
+- Generate OpenAPI from a maintained source of truth or keep the YAML contract and handlers synchronized by tests.
+- Pin dependency versions; do not blindly use latest on every build.
+- Pin an official MCP Go SDK release and verify its supported protocol negotiation with Claude Desktop.
+- Confirm the exact currently available Gemini Free Tier model and rate limits immediately before configuring the local provider; do not hard-code assumptions into domain logic.
+- Use fictional data only in public demos and external LLM tests.
+
