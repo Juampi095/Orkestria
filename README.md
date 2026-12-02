@@ -140,7 +140,8 @@ make backend-run
 | `HTTP_ADDR` | `:8080` | API listen address |
 | `LOG_LEVEL` | `info` | `debug`, `info`, `warn` or `error` (JSON logs) |
 | `SHUTDOWN_TIMEOUT` | `10s` | Grace period for in-flight requests on shutdown |
-| `POSTGRES_USER` / `POSTGRES_PASSWORD` / `POSTGRES_DB` | `orkestria` | Local Compose database (development values only) |
+| `POSTGRES_PASSWORD` | — (required) | Local Compose database password. Compose refuses to start without it; set it in `.env` |
+| `POSTGRES_USER` / `POSTGRES_DB` | `orkestria` | Local Compose database user and name |
 | `POSTGRES_PORT` / `API_PORT` | `5432` / `8080` | Host ports published by Compose (bound to `127.0.0.1`) |
 
 **Port 5432 already in use?** If a local PostgreSQL is installed, set `POSTGRES_PORT=5433` in `.env` and update the port in `DATABASE_URL`.
