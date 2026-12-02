@@ -62,9 +62,32 @@ Frontend — layout objetivo en spec §13 (`src/app`, `features/*`, `components`
 
 ## Git
 
-- Branches cortas en inglés: `feat/…`, `fix/…`, `chore/…`, `docs/…`. Nada se commitea directo en `main` salvo el bootstrap inicial.
+Modelo de branches:
+
+| Branch | Rol | Recibe merges de |
+|---|---|---|
+| `main` | Estable, lo que se despliega | solo `develop` (release) o `hotfix/*` |
+| `develop` | Integración: acá converge todo el trabajo | branches de feature |
+| `feat/…`, `fix/…`, `chore/…`, `docs/…`, `refactor/…` | Una feature/tarea, corta y en inglés | — (se crean desde `develop`) |
+| `hotfix/…` | Urgencia en producción | se crea desde `main`; se mergea a `main` **y** a `develop` |
+
+- Nunca commitear directo en `main` ni en `develop`: todo entra por PR (el único commit directo fue el bootstrap de docs).
+- PR de feature → `develop`. PR de release `develop` → `main` cuando se quiera desplegar.
 - Conventional Commits (`feat:`, `fix:`, `chore:`, `docs:`, `test:`, `refactor:`, `ci:`), commits lógicos y pequeños.
 - PRs con `.github/PULL_REQUEST_TEMPLATE.md`. No hacer push, PR ni merge sin pedido explícito.
+
+## Code review profunda al cerrar cada feature o milestone (obligatoria)
+
+Además de la review por unidad que piden los prompts, antes de abrir el PR de una feature o de cerrar un milestone se hace una **review profunda de todo el diff contra la branch base**. Clasificar hallazgos como `BLOCKER` / `SHOULD FIX` / `NICE TO HAVE`, corregir todo lo que no sea `NICE TO HAVE` antes del PR e incluir el resumen en la descripción del PR. Criterios:
+
+- **Código muerto:** nada de funciones, tipos, imports, archivos, scripts, flags, dependencias o configs sin uso; nada de código comentado ni logs temporales.
+- **Clean code:** nombres que expresan intención, funciones cortas con una sola responsabilidad, sin efectos secundarios ocultos, sin números mágicos, errores manejados (nunca ignorados en silencio).
+- **DRY:** sin lógica de negocio ni conocimiento duplicado. Pero no abstraer por una coincidencia: dos usos parecidos pueden quedar duplicados; extraer cuando el conocimiento es el mismo o aparece la tercera repetición.
+- **SOLID donde aporta:** responsabilidad única por paquete/tipo, dependencias hacia adentro (dominio sin infraestructura), interfaces chicas definidas por el consumidor. No forzar patrones.
+- **Arquitectura:** límites hexagonales respetados, sin imports en la dirección incorrecta, sin abstracciones prematuras.
+- **Tests:** cubren happy path, errores y edge cases; prueban comportamiento, no implementación.
+- **Seguridad y operación:** secretos, validación de entradas, logs sin datos sensibles, timeouts, contexto/cancelación.
+- **Docs:** README, CLAUDE.md, contratos y ADR coherentes con el código real.
 
 ## Forma de trabajo
 
