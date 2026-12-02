@@ -2,7 +2,7 @@ name: CI
 
 on:
   push:
-    branches: [main]
+    branches: [main, develop]
   pull_request:
 
 # Cancela ejecuciones anteriores del mismo PR/branch cuando llega un push nuevo.
@@ -13,13 +13,12 @@ concurrency:
 permissions:
   contents: read
 
+# Los pasos llaman a los targets del Makefile: una sola fuente de verdad para los
+# comandos, iguales en local (make check) y en CI.
 jobs:
   backend:
     name: Backend (Go)
     runs-on: ubuntu-latest
-    defaults:
-      run:
-        working-directory: backend
     services:
       # PostgreSQL real para los tests de integración.
       postgres:
@@ -36,6 +35,7 @@ jobs:
           --health-timeout 3s
           --health-retries 10
     env:
+      # Con esta variable definida, backend-test también corre los tests de integración.
       ORKESTRIA_TEST_DATABASE_URL: postgres://orkestria:orkestria@localhost:5432/orkestria_test?sslmode=disable
     steps:
       - uses: actions/checkout@v7
@@ -44,26 +44,19 @@ jobs:
           go-version-file: backend/go.mod
           cache-dependency-path: backend/go.sum
       - name: Check formatting
-        run: |
-          unformatted="$(gofmt -l .)"
-          if [ -n "$unformatted" ]; then
-            echo "Unformatted files:"; echo "$unformatted"; exit 1
-          fi
+        run: make backend-fmt-check
       - name: Vet
-        run: go vet ./...
+        run: make backend-vet
       - name: Test (unit + integration)
-        run: go test -race -count=1 ./...
+        run: make backend-test
       - name: Build
-        run: go build -o bin/api ./cmd/api
+        run: make backend-build
       - name: Build Docker image
-        run: docker build -t orkestria-api:ci .
+        run: docker build -t orkestria-api:ci backend
 
   frontend:
     name: Frontend (React)
     runs-on: ubuntu-latest
-    defaults:
-      run:
-        working-directory: frontend
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-node@v7
@@ -71,14 +64,15 @@ jobs:
           node-version-file: frontend/.nvmrc
           cache: npm
           cache-dependency-path: frontend/package-lock.json
-      - run: npm ci
+      - name: Install
+        run: make frontend-install
       - name: Format check
-        run: npm run format:check
+        run: make frontend-format-check
       - name: Lint
-        run: npm run lint
+        run: make frontend-lint
       - name: Typecheck
-        run: npm run typecheck
+        run: make frontend-typecheck
       - name: Test
-        run: npm test
+        run: make frontend-test
       - name: Build
-        run: npm run build
+        run: make frontend-build
