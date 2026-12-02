@@ -48,7 +48,7 @@ jobs:
       - name: Vet
         run: make backend-vet
       - name: Test (unit + integration)
-        run: make backend-test
+        run: make backend-test GO_TEST_FLAGS=-v
       - name: Build
         run: make backend-build
       - name: Build Docker image

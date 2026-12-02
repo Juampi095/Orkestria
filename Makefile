@@ -6,6 +6,8 @@
 export
 
 TEST_DATABASE_URL ?= $(DATABASE_URL)
+# Flags extra para go test. CI pasa -v para que el log muestre cada test (PASS/SKIP) por nombre.
+GO_TEST_FLAGS ?=
 
 .DEFAULT_GOAL := help
 .PHONY: help up down logs ps \
@@ -43,10 +45,10 @@ backend-vet: ## Análisis estático con go vet
 	cd backend && go vet ./...
 
 backend-test: ## Tests unitarios (los de integración se saltean sin base)
-	cd backend && go test -race ./...
+	cd backend && go test -race $(GO_TEST_FLAGS) ./...
 
 backend-test-integration: ## Tests incluyendo integración contra PostgreSQL (usa DATABASE_URL de .env)
-	cd backend && ORKESTRIA_TEST_DATABASE_URL="$(TEST_DATABASE_URL)" go test -race -count=1 ./...
+	cd backend && ORKESTRIA_TEST_DATABASE_URL="$(TEST_DATABASE_URL)" go test -race -count=1 $(GO_TEST_FLAGS) ./...
 
 backend-build: ## Compila el binario del API en backend/bin/
 	cd backend && go build -o bin/api ./cmd/api
