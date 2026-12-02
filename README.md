@@ -38,7 +38,7 @@ Exact dependency versions and implementation choices must follow the architectur
 
 ```text
 orkestria/
-├── CLAUDE.md                         # Permanent project instructions (created during Milestone 0)
+├── CLAUDE.md                         # Permanent project instructions for AI-assisted work
 ├── README.md
 ├── docs/
 │   ├── product/
@@ -48,13 +48,20 @@ orkestria/
 │   └── prompts/
 │       ├── backend-prompt.md
 │       └── frontend-prompt.md
-├── backend/
-├── frontend/
+├── backend/                          # Go API
+│   ├── cmd/api/                      # Entry point and wiring
+│   ├── internal/platform/config/     # Environment configuration
+│   ├── internal/adapters/httpapi/    # HTTP router, health checks, server lifecycle
+│   ├── internal/adapters/postgres/   # PostgreSQL connection
+│   └── Dockerfile
+├── frontend/                         # React + Vite + TypeScript app
+│   └── src/app/
 ├── .github/
 │   ├── PULL_REQUEST_TEMPLATE.md
-│   └── workflows/
-├── docker-compose.yml                # Created during Milestone 0
-└── Makefile                          # Created during Milestone 0
+│   └── workflows/ci.yml
+├── docker-compose.yml                # Local PostgreSQL + API
+├── .env.example
+└── Makefile
 ```
 
 The Backend and Frontend are separate applications inside one monorepo. Their code, dependencies, and build processes remain separate while sharing product and architecture documentation.
@@ -82,7 +89,66 @@ The public demo will use fictional data, fixed sample workflows, controlled endp
 
 ## Local development
 
-Local setup instructions and supported commands will be added as part of Milestone 0 after the Go module, frontend application, Docker Compose environment, and Makefile are initialized. Do not assume commands are available until they are documented and implemented.
+> Milestone 0 (repository foundation) provides the runnable skeleton only: an API process with health checks connected to PostgreSQL, and an empty frontend shell. No workflow functionality is implemented yet.
+
+### Prerequisites
+
+- Docker with Docker Compose
+- Go 1.26+
+- Node.js 24+ (see `frontend/.nvmrc`)
+- GNU Make and a POSIX shell (on Windows, Git Bash)
+
+### Quick start
+
+```bash
+cp .env.example .env        # local development values; .env is git-ignored
+make up                     # builds the API image and starts PostgreSQL + API
+curl http://localhost:8080/healthz   # {"status":"ok"}    — process is alive
+curl http://localhost:8080/readyz    # {"status":"ready"} — PostgreSQL is reachable
+make down
+```
+
+Frontend:
+
+```bash
+make frontend-install
+make frontend-dev           # http://localhost:5173
+```
+
+Run the API outside Docker (PostgreSQL still from Compose):
+
+```bash
+docker compose up -d postgres
+make backend-run
+```
+
+### Common commands
+
+| Command | Purpose |
+|---|---|
+| `make help` | List all commands |
+| `make check` | Run every CI check locally (Go format, vet, tests, build; frontend format, lint, typecheck, tests, build) |
+| `make backend-test` | Go unit tests (integration tests skip without a database) |
+| `make backend-test-integration` | Go tests including PostgreSQL integration, using `DATABASE_URL` from `.env` |
+| `make frontend-test` | Frontend tests with Vitest |
+
+### Environment variables
+
+| Variable | Default | Description |
+|---|---|---|
+| `DATABASE_URL` | — (required) | PostgreSQL connection string for the API. Never logged. |
+| `HTTP_ADDR` | `:8080` | API listen address |
+| `LOG_LEVEL` | `info` | `debug`, `info`, `warn` or `error` (JSON logs) |
+| `SHUTDOWN_TIMEOUT` | `10s` | Grace period for in-flight requests on shutdown |
+| `POSTGRES_USER` / `POSTGRES_PASSWORD` / `POSTGRES_DB` | `orkestria` | Local Compose database (development values only) |
+| `POSTGRES_PORT` / `API_PORT` | `5432` / `8080` | Host ports published by Compose (bound to `127.0.0.1`) |
+
+**Port 5432 already in use?** If a local PostgreSQL is installed, set `POSTGRES_PORT=5433` in `.env` and update the port in `DATABASE_URL`.
+
+### Health endpoints
+
+- `GET /healthz` — liveness: the process is running. Does not check dependencies.
+- `GET /readyz` — readiness: returns `503 {"status":"not_ready"}` while PostgreSQL is unreachable and recovers automatically when it is back.
 
 ## Cost and credential policy
 
