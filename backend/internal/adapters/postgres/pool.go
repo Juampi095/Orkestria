@@ -3,6 +3,7 @@ package postgres
 
 import (
 	"context"
+	"errors"
 	"fmt"
 
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -16,7 +17,7 @@ func Connect(ctx context.Context, databaseURL string) (*pgxpool.Pool, error) {
 	cfg, err := pgxpool.ParseConfig(databaseURL)
 	if err != nil {
 		// No envolvemos err: puede repetir partes de la URL. Damos un mensaje genérico.
-		return nil, fmt.Errorf("parse database url: invalid connection string")
+		return nil, errors.New("parse database url: invalid connection string")
 	}
 
 	pool, err := pgxpool.NewWithConfig(ctx, cfg)

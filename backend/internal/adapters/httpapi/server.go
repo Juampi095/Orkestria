@@ -38,6 +38,8 @@ func Serve(ctx context.Context, ln net.Listener, handler http.Handler, shutdownT
 	defer cancel()
 
 	if err := srv.Shutdown(shutdownCtx); err != nil {
+		// Venció el plazo: cerramos a la fuerza las conexiones que quedaron abiertas.
+		_ = srv.Close()
 		return fmt.Errorf("graceful shutdown: %w", err)
 	}
 	if err := <-serveErr; !errors.Is(err, http.ErrServerClosed) {
