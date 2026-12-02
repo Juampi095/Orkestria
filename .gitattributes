@@ -1,0 +1,3 @@
+# Normaliza finales de línea a LF en el repositorio para que gofmt, Prettier y CI
+# den el mismo resultado en Windows y Linux.
+* text=auto eol=lf
