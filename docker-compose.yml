@@ -1,0 +1,36 @@
+# Entorno de desarrollo local. No es una configuración de producción.
+# Los valores por defecto son credenciales de desarrollo; se sobrescriben con un .env (ver .env.example).
+name: orkestria
+
+services:
+  postgres:
+    image: postgres:18-alpine
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-orkestria}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-orkestria}
+      POSTGRES_DB: ${POSTGRES_DB:-orkestria}
+    ports:
+      # Solo en loopback: la base no queda expuesta a la red local.
+      - "127.0.0.1:${POSTGRES_PORT:-5432}:5432"
+    volumes:
+      # Desde PostgreSQL 18 la imagen espera el volumen en /var/lib/postgresql.
+      - postgres-data:/var/lib/postgresql
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  api:
+    build: ./backend
+    environment:
+      DATABASE_URL: postgres://${POSTGRES_USER:-orkestria}:${POSTGRES_PASSWORD:-orkestria}@postgres:5432/${POSTGRES_DB:-orkestria}?sslmode=disable
+      LOG_LEVEL: ${LOG_LEVEL:-info}
+    ports:
+      - "127.0.0.1:${API_PORT:-8080}:8080"
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+volumes:
+  postgres-data:

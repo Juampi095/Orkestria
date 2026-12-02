@@ -1,0 +1,77 @@
+# Comandos habituales de desarrollo. Requiere GNU Make y un shell POSIX (en Windows: Git Bash).
+# CI ejecuta los mismos comandos subyacentes (ver .github/workflows/ci.yml).
+
+# Carga .env si existe, para que backend-run y backend-test-integration usen la configuración local.
+-include .env
+export
+
+TEST_DATABASE_URL ?= $(DATABASE_URL)
+
+.DEFAULT_GOAL := help
+.PHONY: help up down logs ps \
+	backend-run backend-fmt backend-fmt-check backend-vet backend-test backend-test-integration backend-build \
+	frontend-install frontend-dev frontend-lint frontend-format-check frontend-typecheck frontend-test frontend-build \
+	check
+
+help: ## Lista los comandos disponibles
+	@grep -E '^[a-zA-Z_-]+:.*?## ' Makefile | awk 'BEGIN {FS = ":.*?## "}; {printf "  %-26s %s\n", $$1, $$2}'
+
+# --- Docker Compose ---
+up: ## Levanta PostgreSQL y el API (build incluido)
+	docker compose up -d --build
+
+down: ## Detiene los servicios (conserva el volumen de datos)
+	docker compose down
+
+logs: ## Sigue los logs de los servicios
+	docker compose logs -f
+
+ps: ## Estado de los servicios
+	docker compose ps
+
+# --- Backend ---
+backend-run: ## Corre el API localmente (requiere PostgreSQL: docker compose up -d postgres)
+	cd backend && go run ./cmd/api
+
+backend-fmt: ## Formatea el código Go
+	cd backend && gofmt -w .
+
+backend-fmt-check: ## Falla si hay código Go sin formatear
+	@cd backend && unformatted="$$(gofmt -l .)" && if [ -n "$$unformatted" ]; then echo "Unformatted files:"; echo "$$unformatted"; exit 1; fi
+
+backend-vet: ## Análisis estático con go vet
+	cd backend && go vet ./...
+
+backend-test: ## Tests unitarios (los de integración se saltean sin base)
+	cd backend && go test -race ./...
+
+backend-test-integration: ## Tests incluyendo integración contra PostgreSQL (usa DATABASE_URL de .env)
+	cd backend && ORKESTRIA_TEST_DATABASE_URL="$(TEST_DATABASE_URL)" go test -race -count=1 ./...
+
+backend-build: ## Compila el binario del API en backend/bin/
+	cd backend && go build -o bin/api ./cmd/api
+
+# --- Frontend ---
+frontend-install: ## Instala dependencias exactas desde package-lock.json
+	cd frontend && npm ci
+
+frontend-dev: ## Servidor de desarrollo de Vite
+	cd frontend && npm run dev
+
+frontend-lint: ## ESLint
+	cd frontend && npm run lint
+
+frontend-format-check: ## Verifica formato con Prettier
+	cd frontend && npm run format:check
+
+frontend-typecheck: ## Chequeo de tipos de TypeScript
+	cd frontend && npm run typecheck
+
+frontend-test: ## Tests con Vitest
+	cd frontend && npm test
+
+frontend-build: ## Build de producción
+	cd frontend && npm run build
+
+# --- Agregado ---
+check: backend-fmt-check backend-vet backend-test backend-build frontend-format-check frontend-lint frontend-typecheck frontend-test frontend-build ## Todos los checks de CI
