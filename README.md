@@ -44,12 +44,14 @@ orkestria/
 │   ├── product/
 │   │   └── product-brief.md
 │   ├── architecture/
-│   │   └── architecture-spec.md
+│   │   ├── architecture-spec.md
+│   │   └── decisions/                # ADRs that extend or clarify the spec
 │   └── prompts/
 │       ├── backend-prompt.md
 │       └── frontend-prompt.md
 ├── backend/                          # Go API
 │   ├── cmd/api/                      # Entry point and wiring
+│   ├── internal/domain/workflow/     # Workflow lifecycle, versions, graph validation
 │   ├── internal/platform/config/     # Environment configuration
 │   ├── internal/adapters/httpapi/    # HTTP router, health checks, server lifecycle
 │   ├── internal/adapters/postgres/   # PostgreSQL connection
