@@ -3,6 +3,11 @@
 # a propósito: si falta, Compose se niega a arrancar en lugar de usar una contraseña pública.
 name: orkestria
 
+# Variables compartidas por el API y el migrador.
+x-backend-env: &backend-env
+  DATABASE_URL: postgres://${POSTGRES_USER:-orkestria}:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set in .env (cp .env.example .env)}@postgres:5432/${POSTGRES_DB:-orkestria}?sslmode=disable
+  LOG_LEVEL: ${LOG_LEVEL:-info}
+
 services:
   postgres:
     image: postgres:18-alpine
@@ -22,16 +27,26 @@ services:
       timeout: 3s
       retries: 10
 
-  api:
+  # Paso único que aplica las migraciones y termina; el API espera a que salga bien.
+  migrate:
     build: ./backend
-    environment:
-      DATABASE_URL: postgres://${POSTGRES_USER:-orkestria}:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set in .env (cp .env.example .env)}@postgres:5432/${POSTGRES_DB:-orkestria}?sslmode=disable
-      LOG_LEVEL: ${LOG_LEVEL:-info}
-    ports:
-      - "127.0.0.1:${API_PORT:-8080}:8080"
+    image: orkestria-backend:local
+    entrypoint: ["/migrate"]
+    command: ["up"]
+    environment: *backend-env
     depends_on:
       postgres:
         condition: service_healthy
+
+  api:
+    build: ./backend
+    image: orkestria-backend:local
+    environment: *backend-env
+    ports:
+      - "127.0.0.1:${API_PORT:-8080}:8080"
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
 
 volumes:
   postgres-data:

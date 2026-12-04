@@ -50,18 +50,19 @@ orkestria/
 │       ├── backend-prompt.md
 │       └── frontend-prompt.md
 ├── backend/                          # Go API
-│   ├── cmd/api/                      # Entry point and wiring
+│   ├── cmd/api/                      # API entry point and wiring
+│   ├── cmd/migrate/                  # Schema migration command (up, down, status)
 │   ├── internal/domain/workflow/     # Workflow lifecycle, versions, graph validation
 │   ├── internal/platform/config/     # Environment configuration
 │   ├── internal/adapters/httpapi/    # HTTP router, health checks, server lifecycle
-│   ├── internal/adapters/postgres/   # PostgreSQL connection
+│   ├── internal/adapters/postgres/   # PostgreSQL connection and embedded migrations
 │   └── Dockerfile
 ├── frontend/                         # React + Vite + TypeScript app
 │   └── src/app/
 ├── .github/
 │   ├── PULL_REQUEST_TEMPLATE.md
 │   └── workflows/ci.yml
-├── docker-compose.yml                # Local PostgreSQL + API
+├── docker-compose.yml                # Local PostgreSQL + migrations + API
 ├── .env.example
 └── Makefile
 ```
@@ -104,7 +105,7 @@ The public demo will use fictional data, fixed sample workflows, controlled endp
 
 ```bash
 cp .env.example .env        # local development values; .env is git-ignored
-make up                     # builds the API image and starts PostgreSQL + API
+make up                     # builds the backend image, starts PostgreSQL, applies migrations, starts the API
 curl http://localhost:8080/healthz   # {"status":"ok"}    — process is alive
 curl http://localhost:8080/readyz    # {"status":"ready"} — PostgreSQL is reachable
 make down
@@ -121,6 +122,7 @@ Run the API outside Docker (PostgreSQL still from Compose):
 
 ```bash
 docker compose up -d postgres
+make db-migrate
 make backend-run
 ```
 
@@ -133,6 +135,15 @@ make backend-run
 | `make backend-test` | Go unit tests (integration tests skip without a database) |
 | `make backend-test-integration` | Go tests including PostgreSQL integration, using `DATABASE_URL` from `.env` |
 | `make frontend-test` | Frontend tests with Vitest |
+| `make db-migrate` / `make db-rollback` / `make db-status` | Apply pending migrations / roll back the last one / list their state (uses `DATABASE_URL`) |
+
+### Database migrations
+
+Schema changes are versioned SQL files in `backend/internal/adapters/postgres/migrations/`, applied with [goose](https://github.com/pressly/goose) and embedded in the backend binary. Each migration runs in its own transaction, and a PostgreSQL advisory lock prevents two processes from migrating at once.
+
+- Migrations run as a separate step (`/migrate up`), never inside the API. In Compose, the `migrate` service runs before the API starts.
+- New migration: add `NNNNN_short_description.sql` with the next sequential number, containing `-- +goose Up` and `-- +goose Down` sections. The Down section must undo the Up section exactly.
+- Integration tests create a throwaway database per test, so running them never touches your development data.
 
 ### Environment variables
 
@@ -163,7 +174,7 @@ make backend-run
 
 ## Current implementation milestones
 
-See the [Architecture Specification](docs/architecture/architecture-spec.md#15-implementation-order) for the complete milestone plan. The first milestone is repository foundation only; business functionality must not be added until the foundation passes its quality gates.
+See the [Architecture Specification](docs/architecture/architecture-spec.md#15-implementation-order) for the complete milestone plan. Milestone 0 (repository foundation) is complete. Milestone 1 (domain and workflow authoring) is in progress; it has no HTTP endpoints yet (see [ADR-011](docs/architecture/decisions/ADR-011-defer-authentication-from-m1.md)).
 
 ## License
 

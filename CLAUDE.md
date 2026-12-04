@@ -26,9 +26,10 @@ docker-compose.yml, Makefile, .env.example en la raíz
 Backend — monolito modular con límites hexagonales. Layout actual y dirección de dependencias:
 
 - `cmd/api` — entrypoint y wiring (config → logger → DB → HTTP).
+- `cmd/migrate` — aplica/revierte migraciones (`up`, `down`, `status`); corre como paso separado, nunca dentro del API.
 - `internal/platform/config` — configuración por variables de entorno.
 - `internal/adapters/httpapi` — router, handlers, ciclo de vida del servidor.
-- `internal/adapters/postgres` — persistencia.
+- `internal/adapters/postgres` — persistencia y migraciones SQL embebidas (goose, `migrations/NNNNN_*.sql` con Up y Down).
 - `internal/domain/workflow` — agregado Workflow (ciclo de vida), versiones inmutables, registry de nodos y validación del grafo. Sin dependencias fuera de la stdlib.
 - Futuro (spec §13): `internal/application/*`, más paquetes de dominio. El dominio **no importa** HTTP, PostgreSQL, SDKs ni providers.
 
@@ -38,7 +39,7 @@ Frontend — layout objetivo en spec §13 (`src/app`, `features/*`, `components`
 
 ## Comandos
 
-`make help` lista todo. Los principales: `make up` (Postgres + API en Docker), `make check` (todos los checks de CI), `make backend-test-integration` (tests contra Postgres usando `DATABASE_URL` de `.env`). CI (`.github/workflows/ci.yml`) corre los mismos comandos.
+`make help` lista todo. Los principales: `make up` (Postgres + API en Docker), `make check` (todos los checks de CI), `make backend-test-integration` (tests contra Postgres usando `DATABASE_URL` de `.env`; cada test crea su propia base temporal), `make db-migrate` / `db-rollback` / `db-status`. CI (`.github/workflows/ci.yml`) corre los mismos comandos.
 
 ## Convenciones
 
