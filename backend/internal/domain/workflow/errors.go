@@ -13,6 +13,13 @@ var (
 	ErrVersionNotInWorkflow = errors.New("version does not belong to workflow")
 )
 
+// Errores de búsqueda. Los repositorios los devuelven también cuando el
+// recurso existe pero en otro workspace: así no se revela su existencia.
+var (
+	ErrWorkflowNotFound = errors.New("workflow not found")
+	ErrVersionNotFound  = errors.New("workflow version not found")
+)
+
 // Códigos estables de problemas de validación. Son parte del contrato: el
 // editor y el asistente de IA los usan para ubicar y explicar errores.
 const (
