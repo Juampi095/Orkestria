@@ -30,8 +30,11 @@ Backend — monolito modular con límites hexagonales. Layout actual y direcció
 - `internal/platform/config` — configuración por variables de entorno.
 - `internal/adapters/httpapi` — router, handlers, ciclo de vida del servidor.
 - `internal/adapters/postgres` — persistencia y migraciones SQL embebidas (goose, `migrations/NNNNN_*.sql` con Up y Down).
+- `internal/platform/ids` — generación de UUID v4 (stdlib).
 - `internal/domain/workflow` — agregado Workflow (ciclo de vida), versiones inmutables, registry de nodos y validación del grafo. Sin dependencias fuera de la stdlib.
-- Futuro (spec §13): `internal/application/*`, más paquetes de dominio. El dominio **no importa** HTTP, PostgreSQL, SDKs ni providers.
+- `internal/domain/identity` — roles de workspace y sus permisos.
+- `internal/application/authoring` — casos de uso de autoría (crear, versionar, publicar, pausar, reanudar, archivar, consultar) con autorización por rol. Define sus puertos (`WorkflowStore`, `MembershipReader`); los repositorios de `postgres` los implementan. Todavía sin wiring en `cmd/api` (llega con M1.5, ADR-011).
+- El dominio **no importa** HTTP, PostgreSQL, SDKs ni providers; la aplicación no importa adaptadores.
 
 Crear un paquete solo cuando tenga código real; nada de carpetas vacías ni interfaces sin consumidor. Las interfaces se definen en el paquete que las consume.
 

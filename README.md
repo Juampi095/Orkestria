@@ -53,9 +53,12 @@ orkestria/
 │   ├── cmd/api/                      # API entry point and wiring
 │   ├── cmd/migrate/                  # Schema migration command (up, down, status)
 │   ├── internal/domain/workflow/     # Workflow lifecycle, versions, graph validation
+│   ├── internal/domain/identity/     # Workspace roles and permissions
+│   ├── internal/application/authoring/ # Workflow authoring use cases and authorization
+│   ├── internal/platform/ids/        # UUID generation
 │   ├── internal/platform/config/     # Environment configuration
 │   ├── internal/adapters/httpapi/    # HTTP router, health checks, server lifecycle
-│   ├── internal/adapters/postgres/   # PostgreSQL connection and embedded migrations
+│   ├── internal/adapters/postgres/   # PostgreSQL connection, migrations and repositories
 │   └── Dockerfile
 ├── frontend/                         # React + Vite + TypeScript app
 │   └── src/app/

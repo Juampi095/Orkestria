@@ -2,10 +2,8 @@ package postgres
 
 import (
 	"context"
-	"crypto/rand"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"reflect"
 	"slices"
 	"sync"
@@ -15,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/Juampi095/Orkestria/backend/internal/domain/workflow"
+	"github.com/Juampi095/Orkestria/backend/internal/platform/ids"
 )
 
 const otherWorkspaceID = "00000000-0000-0000-0000-0000000000b2"
@@ -38,15 +37,6 @@ const publishableDefinition = `{
 
 // draftDefinition se puede guardar pero no publicar: no tiene trigger.
 const draftDefinition = `{"schema_version": "1.0", "nodes": [{"id": "a", "type": "data.transform"}], "edges": []}`
-
-// newUUID genera un UUID v4 para los IDs de los tests.
-func newUUID() string {
-	b := make([]byte, 16)
-	_, _ = rand.Read(b) // crypto/rand.Read nunca falla (Go 1.24+).
-	b[6] = b[6]&0x0f | 0x40
-	b[8] = b[8]&0x3f | 0x80
-	return fmt.Sprintf("%x-%x-%x-%x-%x", b[0:4], b[4:6], b[6:8], b[8:10], b[10:])
-}
 
 // newRepo devuelve un repositorio sobre una base migrada con un usuario y dos workspaces.
 func newRepo(t *testing.T) (*WorkflowRepository, *pgxpool.Pool) {
@@ -76,13 +66,13 @@ func mustDefinition(t *testing.T, raw string) workflow.Definition {
 func createWorkflow(t *testing.T, repo *WorkflowRepository, name, definition string) (*workflow.Workflow, *workflow.Version) {
 	t.Helper()
 	w, err := workflow.NewWorkflow(workflow.NewWorkflowParams{
-		ID: newUUID(), WorkspaceID: workspaceID, Name: name, Description: "test", CreatedBy: userID, Now: repoNow,
+		ID: ids.NewUUID(), WorkspaceID: workspaceID, Name: name, Description: "test", CreatedBy: userID, Now: repoNow,
 	})
 	if err != nil {
 		t.Fatalf("new workflow: %v", err)
 	}
 	v, err := w.NewVersion(workflow.NewVersionParams{
-		ID: newUUID(), Number: 1, Definition: mustDefinition(t, definition), CreatedBy: userID, Now: repoNow,
+		ID: ids.NewUUID(), Number: 1, Definition: mustDefinition(t, definition), CreatedBy: userID, Now: repoNow,
 	}, workflow.DefaultLimits())
 	if err != nil {
 		t.Fatalf("new version: %v", err)
@@ -101,7 +91,7 @@ func addVersion(ctx context.Context, repo *WorkflowRepository, workflowID, defin
 	}
 	return repo.AddVersion(ctx, workspaceID, workflowID, func(w *workflow.Workflow, number int) (*workflow.Version, error) {
 		return w.NewVersion(workflow.NewVersionParams{
-			ID: newUUID(), Number: number, Definition: def, CreatedBy: userID, Now: now,
+			ID: ids.NewUUID(), Number: number, Definition: def, CreatedBy: userID, Now: now,
 		}, workflow.DefaultLimits())
 	})
 }
@@ -228,7 +218,7 @@ func TestWorkflowRepositoryTenantIsolation(t *testing.T) {
 			})
 			return err
 		},
-		"unknown workflow": func() error { _, err := repo.Get(ctx, workspaceID, newUUID()); return err },
+		"unknown workflow": func() error { _, err := repo.Get(ctx, workspaceID, ids.NewUUID()); return err },
 		"malformed id":     func() error { _, err := repo.Get(ctx, workspaceID, "not-a-uuid"); return err },
 		"malformed id under lock": func() error {
 			_, err := repo.Update(ctx, workspaceID, "not-a-uuid", func(*workflow.Workflow) error { fnCalled = true; return nil })

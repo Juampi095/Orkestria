@@ -1,0 +1,346 @@
+package authoring
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"testing"
+	"time"
+
+	"github.com/Juampi095/Orkestria/backend/internal/domain/identity"
+	"github.com/Juampi095/Orkestria/backend/internal/domain/workflow"
+)
+
+const (
+	workspaceA = "ws-a"
+	workspaceB = "ws-b"
+)
+
+var (
+	owner    = Actor{UserID: "owner", WorkspaceID: workspaceA}
+	editor   = Actor{UserID: "editor", WorkspaceID: workspaceA}
+	viewer   = Actor{UserID: "viewer", WorkspaceID: workspaceA}
+	outsider = Actor{UserID: "outsider", WorkspaceID: workspaceA}
+	// ownerOfB es owner de otro workspace: no debe ver nada de A.
+	ownerOfB = Actor{UserID: "owner-b", WorkspaceID: workspaceB}
+
+	clockStart = time.Date(2026, 12, 9, 15, 0, 0, 0, time.UTC)
+)
+
+const publishableDefinition = `{"schema_version": "1.0",
+  "nodes": [
+    {"id": "trigger_01", "type": "trigger.manual"},
+    {"id": "transform_01", "type": "data.transform", "config": {"fields": {"email":
+      {"kind": "reference", "node_id": "trigger_01", "path": "/payload/email"}}}}
+  ],
+  "edges": [{"id": "e1", "source_node_id": "trigger_01", "source_port": "next", "target_node_id": "transform_01"}]}`
+
+// draftDefinition se puede guardar pero no publicar: no tiene trigger.
+const draftDefinition = `{"schema_version": "1.0", "nodes": [{"id": "a", "type": "data.transform"}], "edges": []}`
+
+type fixture struct {
+	svc   *Service
+	store *fakeStore
+	now   time.Time
+}
+
+// newFixture arma el servicio con IDs secuenciales y un reloj que avanza un
+// minuto por llamada, para poder afirmar valores exactos.
+func newFixture(t *testing.T) *fixture {
+	t.Helper()
+	f := &fixture{store: newFakeStore(), now: clockStart}
+	nextID := 0
+	f.svc = NewService(Dependencies{
+		Store: f.store,
+		Members: fakeMembers{
+			{workspaceA, "owner"}:   identity.RoleOwner,
+			{workspaceA, "editor"}:  identity.RoleEditor,
+			{workspaceA, "viewer"}:  identity.RoleViewer,
+			{workspaceB, "owner-b"}: identity.RoleOwner,
+		},
+		Limits: workflow.DefaultLimits(),
+		NewID: func() string {
+			nextID++
+			return fmt.Sprintf("id-%d", nextID)
+		},
+		Now: func() time.Time {
+			f.now = f.now.Add(time.Minute)
+			return f.now
+		},
+	})
+	return f
+}
+
+func (f *fixture) create(t *testing.T, definition string) (*workflow.Workflow, *workflow.Version) {
+	t.Helper()
+	w, v, err := f.svc.CreateWorkflow(context.Background(), editor, CreateWorkflowInput{
+		Name: "Lead routing", Definition: []byte(definition),
+	})
+	if err != nil {
+		t.Fatalf("create workflow: %v", err)
+	}
+	return w, v
+}
+
+func assertValidation(t *testing.T, err error, wantCode string) {
+	t.Helper()
+	var verr *workflow.ValidationError
+	if !errors.As(err, &verr) {
+		t.Fatalf("err = %v, want ValidationError", err)
+	}
+	for _, p := range verr.Problems {
+		if p.Code == wantCode {
+			return
+		}
+	}
+	t.Errorf("problems %+v do not include %s", verr.Problems, wantCode)
+}
+
+func TestCreateWorkflow(t *testing.T) {
+	t.Run("editor creates a draft with version 1", func(t *testing.T) {
+		f := newFixture(t)
+		w, v := f.create(t, publishableDefinition)
+
+		if w.ID() != "id-1" || w.WorkspaceID() != workspaceA || w.CreatedBy() != "editor" || w.Status() != workflow.StatusDraft {
+			t.Errorf("workflow = %s in %s by %s, %s", w.ID(), w.WorkspaceID(), w.CreatedBy(), w.Status())
+		}
+		if v.ID() != "id-2" || v.WorkflowID() != w.ID() || v.Number() != 1 || !v.CreatedAt().Equal(w.CreatedAt()) {
+			t.Errorf("version = %s of %s #%d at %v", v.ID(), v.WorkflowID(), v.Number(), v.CreatedAt())
+		}
+		if _, err := f.store.Get(context.Background(), workspaceA, w.ID()); err != nil {
+			t.Errorf("workflow was not stored: %v", err)
+		}
+	})
+
+	t.Run("an unpublishable draft can still be created", func(t *testing.T) {
+		f := newFixture(t)
+		f.create(t, draftDefinition)
+	})
+
+	failures := []struct {
+		name     string
+		actor    Actor
+		input    CreateWorkflowInput
+		wantErr  error
+		wantCode string
+	}{
+		{name: "viewer", actor: viewer, input: CreateWorkflowInput{Name: "x", Definition: []byte(publishableDefinition)}, wantErr: ErrForbidden},
+		{name: "non-member", actor: outsider, input: CreateWorkflowInput{Name: "x", Definition: []byte(publishableDefinition)}, wantErr: ErrForbidden},
+		{name: "invalid JSON", actor: editor, input: CreateWorkflowInput{Name: "x", Definition: []byte(`{"nodes": `)}, wantCode: workflow.CodeInvalidJSON},
+		{name: "blank name", actor: editor, input: CreateWorkflowInput{Name: " ", Definition: []byte(publishableDefinition)}, wantCode: workflow.CodeRequired},
+		{
+			name: "structurally invalid definition", actor: editor,
+			input:    CreateWorkflowInput{Name: "x", Definition: []byte(`{"schema_version": "9.9", "nodes": [], "edges": []}`)},
+			wantCode: workflow.CodeUnsupportedSchemaVersion,
+		},
+	}
+	for _, tt := range failures {
+		t.Run("rejects "+tt.name, func(t *testing.T) {
+			f := newFixture(t)
+			_, _, err := f.svc.CreateWorkflow(context.Background(), tt.actor, tt.input)
+			if tt.wantErr != nil {
+				if !errors.Is(err, tt.wantErr) {
+					t.Fatalf("err = %v, want %v", err, tt.wantErr)
+				}
+			} else {
+				assertValidation(t, err, tt.wantCode)
+			}
+			if list, _ := f.store.List(context.Background(), workspaceA); len(list) != 0 {
+				t.Error("a rejected create stored a workflow")
+			}
+		})
+	}
+}
+
+func TestSaveVersion(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("adds the next version", func(t *testing.T) {
+		f := newFixture(t)
+		w, _ := f.create(t, publishableDefinition)
+		v, err := f.svc.SaveVersion(ctx, owner, w.ID(), []byte(draftDefinition))
+		if err != nil {
+			t.Fatalf("save version: %v", err)
+		}
+		if v.Number() != 2 || v.CreatedBy() != "owner" {
+			t.Errorf("version #%d by %s, want #2 by owner", v.Number(), v.CreatedBy())
+		}
+	})
+
+	t.Run("viewer is forbidden", func(t *testing.T) {
+		f := newFixture(t)
+		w, _ := f.create(t, publishableDefinition)
+		if _, err := f.svc.SaveVersion(ctx, viewer, w.ID(), []byte(publishableDefinition)); !errors.Is(err, ErrForbidden) {
+			t.Fatalf("err = %v, want ErrForbidden", err)
+		}
+	})
+
+	t.Run("workflow of another workspace is not found", func(t *testing.T) {
+		f := newFixture(t)
+		w, _ := f.create(t, publishableDefinition)
+		if _, err := f.svc.SaveVersion(ctx, ownerOfB, w.ID(), []byte(publishableDefinition)); !errors.Is(err, workflow.ErrWorkflowNotFound) {
+			t.Fatalf("err = %v, want ErrWorkflowNotFound", err)
+		}
+	})
+
+	t.Run("invalid JSON is rejected", func(t *testing.T) {
+		f := newFixture(t)
+		w, _ := f.create(t, publishableDefinition)
+		_, err := f.svc.SaveVersion(ctx, editor, w.ID(), []byte(`[]`))
+		assertValidation(t, err, workflow.CodeInvalidJSON)
+	})
+}
+
+func TestPublishAndLifecycle(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("publish, pause, publish a fix while paused, resume, archive", func(t *testing.T) {
+		f := newFixture(t)
+		w, v1 := f.create(t, publishableDefinition)
+
+		steps := []struct {
+			name string
+			run  func() (*workflow.Workflow, error)
+			want workflow.Status
+		}{
+			{"publish v1", func() (*workflow.Workflow, error) { return f.svc.Publish(ctx, editor, w.ID(), v1.ID()) }, workflow.StatusActive},
+			{"pause", func() (*workflow.Workflow, error) { return f.svc.Pause(ctx, editor, w.ID()) }, workflow.StatusPaused},
+			{"publish v2 while paused", func() (*workflow.Workflow, error) {
+				v2, err := f.svc.SaveVersion(ctx, editor, w.ID(), []byte(publishableDefinition))
+				if err != nil {
+					return nil, err
+				}
+				return f.svc.Publish(ctx, editor, w.ID(), v2.ID())
+			}, workflow.StatusPaused},
+			{"resume", func() (*workflow.Workflow, error) { return f.svc.Resume(ctx, owner, w.ID()) }, workflow.StatusActive},
+			{"archive", func() (*workflow.Workflow, error) { return f.svc.Archive(ctx, owner, w.ID()) }, workflow.StatusArchived},
+		}
+		for _, step := range steps {
+			got, err := step.run()
+			if err != nil {
+				t.Fatalf("%s: %v", step.name, err)
+			}
+			if got.Status() != step.want {
+				t.Fatalf("%s: status = %s, want %s", step.name, got.Status(), step.want)
+			}
+		}
+	})
+
+	t.Run("invalid transition is reported and not stored", func(t *testing.T) {
+		f := newFixture(t)
+		w, _ := f.create(t, publishableDefinition)
+		if _, err := f.svc.Pause(ctx, editor, w.ID()); !errors.Is(err, workflow.ErrInvalidTransition) {
+			t.Fatalf("err = %v, want ErrInvalidTransition", err)
+		}
+		stored, _ := f.store.Get(ctx, workspaceA, w.ID())
+		if stored.Status() != workflow.StatusDraft {
+			t.Errorf("stored status = %s, want DRAFT", stored.Status())
+		}
+	})
+
+	t.Run("unpublishable version is rejected", func(t *testing.T) {
+		f := newFixture(t)
+		w, v := f.create(t, draftDefinition)
+		_, err := f.svc.Publish(ctx, editor, w.ID(), v.ID())
+		assertValidation(t, err, workflow.CodeMissingTrigger)
+	})
+
+	// Un viewer recibe ErrForbidden aun para un workflow inexistente: la
+	// autorización corre antes de buscar, así no aprende qué IDs existen.
+	forbidden := map[string]func(*fixture, string) error{
+		"publish": func(f *fixture, id string) error { _, err := f.svc.Publish(ctx, viewer, id, "any"); return err },
+		"pause":   func(f *fixture, id string) error { _, err := f.svc.Pause(ctx, viewer, id); return err },
+		"resume":  func(f *fixture, id string) error { _, err := f.svc.Resume(ctx, viewer, id); return err },
+		"archive": func(f *fixture, id string) error { _, err := f.svc.Archive(ctx, viewer, id); return err },
+	}
+	for name, op := range forbidden {
+		t.Run("viewer cannot "+name, func(t *testing.T) {
+			f := newFixture(t)
+			w, _ := f.create(t, publishableDefinition)
+			for _, id := range []string{w.ID(), "does-not-exist"} {
+				if err := op(f, id); !errors.Is(err, ErrForbidden) {
+					t.Errorf("%s(%s) err = %v, want ErrForbidden", name, id, err)
+				}
+			}
+		})
+	}
+}
+
+func TestReadWorkflows(t *testing.T) {
+	ctx := context.Background()
+	f := newFixture(t)
+	w, v1 := f.create(t, publishableDefinition)
+	if _, err := f.svc.Publish(ctx, editor, w.ID(), v1.ID()); err != nil {
+		t.Fatal(err)
+	}
+	v2, err := f.svc.SaveVersion(ctx, editor, w.ID(), []byte(draftDefinition))
+	if err != nil {
+		t.Fatal(err)
+	}
+	draftOnly, _ := f.create(t, draftDefinition)
+
+	t.Run("viewer gets latest and published versions", func(t *testing.T) {
+		details, err := f.svc.GetWorkflow(ctx, viewer, w.ID())
+		if err != nil {
+			t.Fatalf("get: %v", err)
+		}
+		if details.Latest.ID() != v2.ID() || details.Published == nil || details.Published.ID() != v1.ID() {
+			t.Errorf("latest %s, published %v; want %s and %s", details.Latest.ID(), details.Published, v2.ID(), v1.ID())
+		}
+	})
+
+	t.Run("never published workflow has no published version", func(t *testing.T) {
+		details, err := f.svc.GetWorkflow(ctx, viewer, draftOnly.ID())
+		if err != nil || details.Published != nil {
+			t.Fatalf("published = %v, err %v; want nil", details.Published, err)
+		}
+	})
+
+	t.Run("list for viewer", func(t *testing.T) {
+		list, err := f.svc.ListWorkflows(ctx, viewer)
+		if err != nil || len(list) != 2 {
+			t.Fatalf("list = %d items, err %v; want 2", len(list), err)
+		}
+	})
+
+	t.Run("other workspace sees nothing", func(t *testing.T) {
+		if _, err := f.svc.GetWorkflow(ctx, ownerOfB, w.ID()); !errors.Is(err, workflow.ErrWorkflowNotFound) {
+			t.Errorf("get err = %v, want ErrWorkflowNotFound", err)
+		}
+		if list, err := f.svc.ListWorkflows(ctx, ownerOfB); err != nil || len(list) != 0 {
+			t.Errorf("list = %d items, err %v; want empty", len(list), err)
+		}
+	})
+
+	t.Run("non-member is forbidden", func(t *testing.T) {
+		if _, err := f.svc.GetWorkflow(ctx, outsider, w.ID()); !errors.Is(err, ErrForbidden) {
+			t.Errorf("get err = %v, want ErrForbidden", err)
+		}
+		if _, err := f.svc.ListWorkflows(ctx, outsider); !errors.Is(err, ErrForbidden) {
+			t.Errorf("list err = %v, want ErrForbidden", err)
+		}
+	})
+}
+
+func TestMembershipLookupFailureIsNotForbidden(t *testing.T) {
+	f := newFixture(t)
+	boom := errors.New("database down")
+	f.svc.deps.Members = failingMembers{err: boom}
+	_, err := f.svc.ListWorkflows(context.Background(), owner)
+	if !errors.Is(err, boom) || errors.Is(err, ErrForbidden) {
+		t.Fatalf("err = %v, want wrapped infrastructure error", err)
+	}
+}
+
+type failingMembers struct{ err error }
+
+func (m failingMembers) Role(context.Context, string, string) (identity.Role, error) {
+	return "", m.err
+}
+
+func TestSystemNowIsUTCMicroseconds(t *testing.T) {
+	now := SystemNow()
+	if now.Location() != time.UTC || now.Nanosecond()%1000 != 0 {
+		t.Errorf("SystemNow() = %v, want UTC truncated to microseconds", now)
+	}
+}
