@@ -66,9 +66,14 @@ func NewWorkflow(p NewWorkflowParams) (*Workflow, error) {
 		ps.add(CodeRequired, "/name", "name is required")
 	case utf8.RuneCountInString(name) > maxNameLength:
 		ps.add(CodeTooLong, "/name", "name must be at most %d characters", maxNameLength)
+	case containsNUL(name):
+		ps.add(CodeInvalidValue, "/name", "name must not contain NUL characters")
 	}
-	if utf8.RuneCountInString(description) > maxDescriptionLength {
+	switch {
+	case utf8.RuneCountInString(description) > maxDescriptionLength:
 		ps.add(CodeTooLong, "/description", "description must be at most %d characters", maxDescriptionLength)
+	case containsNUL(description):
+		ps.add(CodeInvalidValue, "/description", "description must not contain NUL characters")
 	}
 	if err := ps.err(); err != nil {
 		return nil, err

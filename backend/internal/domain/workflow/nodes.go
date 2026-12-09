@@ -260,7 +260,10 @@ func parseConditionConfig(raw json.RawMessage, l Limits) ([]locatedExpression, p
 
 // --- ai.classify ---
 
-const minClassifyCategories = 2
+const (
+	minClassifyCategories = 2
+	maxCategoryLength     = 100
+)
 
 // maxInstructionLength acota la instrucción opcional ("short" en la spec
 // §4.7); limita el costo del prompt y el espacio para prompt injection.
@@ -290,6 +293,8 @@ func parseClassifyConfig(raw json.RawMessage, l Limits) ([]locatedExpression, pr
 		switch {
 		case strings.TrimSpace(cat) == "":
 			ps.add(CodeRequired, path, "category must not be empty")
+		case utf8.RuneCountInString(cat) > maxCategoryLength:
+			ps.add(CodeTooLong, path, "category must be at most %d characters", maxCategoryLength)
 		case seen[cat]:
 			ps.add(CodeDuplicateValue, path, "category %q is repeated", cat)
 		}
@@ -305,6 +310,14 @@ func parseClassifyConfig(raw json.RawMessage, l Limits) ([]locatedExpression, pr
 // --- ai.extract ---
 
 var extractFieldTypes = []string{"string", "number", "boolean"}
+
+// Límites de ai.extract: igual que la instrucción de classify, todo esto
+// termina en el prompt, así que se acota por costo y superficie de injection.
+const (
+	maxExtractFields            = 20
+	maxExtractFieldNameLength   = 64
+	maxExtractDescriptionLength = 500
+)
 
 type extractField struct {
 	Name        string `json:"name"`
@@ -326,8 +339,13 @@ func parseExtractConfig(raw json.RawMessage, l Limits) ([]locatedExpression, pro
 
 	var ps problems
 	exprs := requiredInput(c.Input, &ps)
-	if len(c.Fields) == 0 {
+	switch n := len(c.Fields); {
+	case n == 0:
 		ps.add(CodeRequired, "/fields", "at least one field is required")
+	case n > maxExtractFields:
+		// Cortamos acá para no reportar cientos de problemas por campo.
+		ps.add(CodeInvalidValue, "/fields", "at most %d fields are allowed, got %d", maxExtractFields, n)
+		return nil, ps
 	}
 	seen := make(map[string]bool, len(c.Fields))
 	for i, f := range c.Fields {
@@ -335,12 +353,17 @@ func parseExtractConfig(raw json.RawMessage, l Limits) ([]locatedExpression, pro
 		switch {
 		case strings.TrimSpace(f.Name) == "":
 			ps.add(CodeRequired, path+"/name", "field name must not be empty")
+		case utf8.RuneCountInString(f.Name) > maxExtractFieldNameLength:
+			ps.add(CodeTooLong, path+"/name", "field name must be at most %d characters", maxExtractFieldNameLength)
 		case seen[f.Name]:
 			ps.add(CodeDuplicateValue, path+"/name", "field name %q is repeated", f.Name)
 		}
 		seen[f.Name] = true
 		if !slices.Contains(extractFieldTypes, f.Type) {
 			ps.add(CodeInvalidValue, path+"/type", "type must be one of %s", strings.Join(extractFieldTypes, ", "))
+		}
+		if utf8.RuneCountInString(f.Description) > maxExtractDescriptionLength {
+			ps.add(CodeTooLong, path+"/description", "description must be at most %d characters", maxExtractDescriptionLength)
 		}
 	}
 	validateExpressions(exprs, l, &ps)

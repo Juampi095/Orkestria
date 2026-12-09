@@ -87,6 +87,8 @@ func TestNewWorkflowValidation(t *testing.T) {
 		{name: "blank name", wfName: "   ", want: []string{"required@/name"}},
 		{name: "name too long", wfName: strings.Repeat("ñ", maxNameLength+1), want: []string{"too_long@/name"}},
 		{name: "name at the limit", wfName: strings.Repeat("ñ", maxNameLength)},
+		{name: "NUL in name", wfName: "a\x00b", want: []string{"invalid_value@/name"}},
+		{name: "NUL in description", wfName: "ok", description: "x\x00", want: []string{"invalid_value@/description"}},
 		{
 			name: "all problems at once", wfName: "", description: strings.Repeat("a", maxDescriptionLength+1),
 			want: []string{"required@/name", "too_long@/description"},

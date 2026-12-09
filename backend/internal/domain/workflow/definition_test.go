@@ -109,6 +109,25 @@ func TestValidateStructure(t *testing.T) {
 			want:   []string{"invalid_config@/nodes/0/config"},
 		},
 		{
+			name: "NUL inside a node config value",
+			mutate: func(d *Definition) {
+				d.Nodes[4].Config = []byte(`{"fields": {"x": {"kind": "literal", "value": "a\u0000b"}}}`)
+			},
+			want: []string{"invalid_value@/nodes/4/config/fields/x/value"},
+		},
+		{
+			name: "NUL inside a config key",
+			mutate: func(d *Definition) {
+				d.Nodes[4].Config = []byte(`{"fields": {"a\u0000": {"kind": "literal", "value": 1}}}`)
+			},
+			want: []string{"invalid_value@/nodes/4/config/fields/a\x00"},
+		},
+		{
+			name:   "NUL in an edge port",
+			mutate: func(d *Definition) { d.Edges[0].SourcePort = "next\x00" },
+			want:   []string{"invalid_value@/edges/0/source_port"},
+		},
+		{
 			name: "edge endpoints must exist",
 			mutate: func(d *Definition) {
 				d.Edges = append(d.Edges, newEdge("e5", "ghost", PortNext, "phantom"))

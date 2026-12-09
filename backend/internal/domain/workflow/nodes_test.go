@@ -18,6 +18,15 @@ func TestNodeConfigValidation(t *testing.T) {
 		return "[" + strings.Join(items, ",") + "]"
 	}
 
+	// extractFields genera una lista JSON de n campos válidos y distintos.
+	extractFields := func(n int) string {
+		items := make([]string, n)
+		for i := range items {
+			items[i] = fmt.Sprintf(`{"name": "f_%d", "type": "string"}`, i)
+		}
+		return "[" + strings.Join(items, ",") + "]"
+	}
+
 	tests := []struct {
 		name   string
 		typ    NodeType
@@ -110,6 +119,12 @@ func TestNodeConfigValidation(t *testing.T) {
 		{name: "classify one category", typ: NodeAIClassify, config: `{"input": ` + ref + `, "categories": ["a"]}`, want: []string{"invalid_value@/categories"}},
 		{name: "classify too many categories", typ: NodeAIClassify, config: `{"input": ` + ref + `, "categories": ` + categories(11) + `}`, want: []string{"invalid_value@/categories"}},
 		{name: "classify blank category", typ: NodeAIClassify, config: `{"input": ` + ref + `, "categories": ["a", " "]}`, want: []string{"required@/categories/1"}},
+		{
+			name:   "classify category too long",
+			typ:    NodeAIClassify,
+			config: `{"input": ` + ref + `, "categories": ["a", "` + strings.Repeat("x", maxCategoryLength+1) + `"]}`,
+			want:   []string{"too_long@/categories/1"},
+		},
 		{name: "classify duplicate category", typ: NodeAIClassify, config: `{"input": ` + ref + `, "categories": ["a", "b", "a"]}`, want: []string{"duplicate_value@/categories/2"}},
 		{
 			name:   "classify instruction too long",
@@ -131,6 +146,20 @@ func TestNodeConfigValidation(t *testing.T) {
 			typ:    NodeAIExtract,
 			config: `{"input": ` + ref + `, "fields": [{"name": "a", "type": "string"}, {"name": "a", "type": "number"}, {"name": "", "type": "boolean"}]}`,
 			want:   []string{"duplicate_value@/fields/1/name", "required@/fields/2/name"},
+		},
+		{
+			name:   "extract too many fields",
+			typ:    NodeAIExtract,
+			config: `{"input": ` + ref + `, "fields": ` + extractFields(maxExtractFields+1) + `}`,
+			want:   []string{"invalid_value@/fields"},
+		},
+		{name: "extract max fields", typ: NodeAIExtract, config: `{"input": ` + ref + `, "fields": ` + extractFields(maxExtractFields) + `}`},
+		{
+			name: "extract name and description too long",
+			typ:  NodeAIExtract,
+			config: `{"input": ` + ref + `, "fields": [{"name": "` + strings.Repeat("n", maxExtractFieldNameLength+1) +
+				`", "type": "string", "description": "` + strings.Repeat("d", maxExtractDescriptionLength+1) + `"}]}`,
+			want: []string{"too_long@/fields/0/name", "too_long@/fields/0/description"},
 		},
 		{
 			name:   "extract unsupported type",

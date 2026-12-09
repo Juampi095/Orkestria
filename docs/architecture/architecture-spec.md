@@ -756,7 +756,9 @@ Rules the spec left open, decided while implementing Milestone 1 (2026-12-04). T
 
 - **Element ids:** node and edge ids are 1–64 characters of letters, digits, `_` or `-`.
 - **Workflow metadata:** name is required, at most 100 characters after trimming; description at most 1000 characters.
-- **`ai.classify` instruction:** at most 500 characters.
+- **`ai.classify`:** instruction at most 500 characters; each category at most 100 characters.
+- **`ai.extract`:** at most 20 fields; field name at most 64 characters; field description at most 500 characters. Like the classify instruction, everything here ends up in the model prompt, so it is bounded for cost and prompt-injection surface.
+- **Text input:** the NUL character is rejected in workflow name, description and anywhere in a definition (values and keys). It has no legitimate use, and PostgreSQL rejects it in both `text` and `jsonb`.
 - **`action.http`:** header values and `body` are ValueExpressions (a static value is a `literal`). `retry_policy` accepts only `max_attempts` (1–3). Headers that carry credentials (`Authorization`, `Proxy-Authorization`, `Cookie`, `X-Api-Key`) and URLs with embedded user info are rejected: credentials go through `connection_id`. `timeout_ms` is 1–15,000.
 - **ValueExpression:** `concat` takes two or more arguments; the other operations take exactly one. A `reference` with an empty `path` refers to the whole output of the node.
 - **Condition branches:** each of the `true` and `false` ports has zero or one outgoing edge. A missing edge ends that branch, and the execution succeeds when that branch is selected (§5.4). This resolves the wording "exactly two outgoing edges" in §3.1.

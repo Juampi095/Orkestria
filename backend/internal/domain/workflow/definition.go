@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"slices"
 	"strings"
 )
@@ -109,6 +110,9 @@ func (d Definition) validateStructure(l Limits) problems {
 	if len(ps) > 0 {
 		return ps
 	}
+	if ps := d.nulProblems(); len(ps) > 0 {
+		return ps
+	}
 
 	nodeIDs := make(map[string]bool, len(d.Nodes))
 	for i, n := range d.Nodes {
@@ -147,6 +151,51 @@ func (d Definition) validateStructure(l Limits) problems {
 	}
 	return ps
 }
+
+// nulProblems rechaza el carácter NUL en cualquier texto o clave de la
+// definición, incluida la config. No tiene uso legítimo y PostgreSQL no lo
+// acepta ni en text ni en jsonb: sin este chequeo, el error aparecería recién
+// al guardar, como fallo interno y sin path. Se recorre el JSON genérico para
+// cubrir también la config, que el dominio guarda cruda.
+func (d Definition) nulProblems() problems {
+	var ps problems
+	raw, err := json.Marshal(d)
+	if err != nil {
+		ps.add(CodeInvalidJSON, "", "definition cannot be encoded: %v", err)
+		return ps
+	}
+	var doc any
+	if err := json.Unmarshal(raw, &doc); err != nil {
+		ps.add(CodeInvalidJSON, "", "definition cannot be decoded: %v", err)
+		return ps
+	}
+	findNUL(doc, "", &ps)
+	return ps
+}
+
+func findNUL(v any, path string, ps *problems) {
+	switch t := v.(type) {
+	case string:
+		if containsNUL(t) {
+			ps.add(CodeInvalidValue, path, "text must not contain NUL characters")
+		}
+	case map[string]any:
+		for _, key := range slices.Sorted(maps.Keys(t)) {
+			childPath := path + "/" + escapePointerToken(key)
+			if containsNUL(key) {
+				ps.add(CodeInvalidValue, childPath, "keys must not contain NUL characters")
+				continue
+			}
+			findNUL(t[key], childPath, ps)
+		}
+	case []any:
+		for i, item := range t {
+			findNUL(item, fmt.Sprintf("%s/%d", path, i), ps)
+		}
+	}
+}
+
+func containsNUL(s string) bool { return strings.ContainsRune(s, 0) }
 
 // clone devuelve una copia profunda: una versión es inmutable, así que no puede
 // compartir slices ni bytes de config con quien la creó o la lee.
