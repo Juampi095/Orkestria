@@ -83,7 +83,7 @@ Modelo de branches:
 
 ## Code review profunda al cerrar cada feature o milestone (obligatoria)
 
-Además de la review por unidad que piden los prompts, antes de abrir el PR de una feature o de cerrar un milestone se hace una **review profunda de todo el diff contra la branch base**. Clasificar hallazgos como `BLOCKER` / `SHOULD FIX` / `NICE TO HAVE`, corregir todo lo que no sea `NICE TO HAVE` antes del PR e incluir el resumen en la descripción del PR. Criterios:
+Además de la review por unidad que piden los prompts, antes de abrir el PR de una feature o de cerrar un milestone se hace una **review profunda de todo el diff contra la branch base**. Clasificar hallazgos como `BLOCKER` / `SHOULD FIX` / `NICE TO HAVE`, corregir todo lo que no sea `NICE TO HAVE` antes del PR e incluir el resumen en la descripción del PR. La review la hace el subagente `reviewer` (`.claude/agents/reviewer.md`), con contexto limpio, para evitar el sesgo de quien escribió el código. Sus hallazgos se verifican (test o reproducción) antes de corregirlos. Criterios:
 
 - **Código muerto:** nada de funciones, tipos, imports, archivos, scripts, flags, dependencias o configs sin uso; nada de código comentado ni logs temporales.
 - **Clean code:** nombres que expresan intención, funciones cortas con una sola responsabilidad, sin efectos secundarios ocultos, sin números mágicos, errores manejados (nunca ignorados en silencio).
