@@ -4,8 +4,8 @@ import "testing"
 
 func TestRolePermissions(t *testing.T) {
 	tests := []struct {
-		role                      Role
-		read, editable, lifecycle bool
+		role                    Role
+		read, editable, archive bool
 	}{
 		{RoleOwner, true, true, true},
 		{RoleEditor, true, true, false},
@@ -22,8 +22,8 @@ func TestRolePermissions(t *testing.T) {
 			if got := tt.role.CanEditWorkflows(); got != tt.editable {
 				t.Errorf("CanEditWorkflows = %v, want %v", got, tt.editable)
 			}
-			if got := tt.role.CanManageWorkflowLifecycle(); got != tt.lifecycle {
-				t.Errorf("CanManageWorkflowLifecycle = %v, want %v", got, tt.lifecycle)
+			if got := tt.role.CanArchiveWorkflows(); got != tt.archive {
+				t.Errorf("CanArchiveWorkflows = %v, want %v", got, tt.archive)
 			}
 		})
 	}

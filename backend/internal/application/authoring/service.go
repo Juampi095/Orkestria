@@ -140,21 +140,21 @@ func (s *Service) Publish(ctx context.Context, actor Actor, workflowID, versionI
 
 // Pause deja de aceptar ejecuciones nuevas.
 func (s *Service) Pause(ctx context.Context, actor Actor, workflowID string) (*workflow.Workflow, error) {
-	return s.transition(ctx, actor, workflowID, (*workflow.Workflow).Pause)
+	return s.transition(ctx, actor, workflowID, identity.Role.CanEditWorkflows, (*workflow.Workflow).Pause)
 }
 
 // Resume vuelve a aceptar ejecuciones de la versión publicada.
 func (s *Service) Resume(ctx context.Context, actor Actor, workflowID string) (*workflow.Workflow, error) {
-	return s.transition(ctx, actor, workflowID, (*workflow.Workflow).Resume)
+	return s.transition(ctx, actor, workflowID, identity.Role.CanEditWorkflows, (*workflow.Workflow).Resume)
 }
 
-// Archive deja el workflow en solo lectura.
+// Archive deja el workflow en solo lectura. Es irreversible: solo el owner.
 func (s *Service) Archive(ctx context.Context, actor Actor, workflowID string) (*workflow.Workflow, error) {
-	return s.transition(ctx, actor, workflowID, (*workflow.Workflow).Archive)
+	return s.transition(ctx, actor, workflowID, identity.Role.CanArchiveWorkflows, (*workflow.Workflow).Archive)
 }
 
-func (s *Service) transition(ctx context.Context, actor Actor, workflowID string, apply func(*workflow.Workflow, time.Time) error) (*workflow.Workflow, error) {
-	if err := s.authorize(ctx, actor, identity.Role.CanManageWorkflowLifecycle); err != nil {
+func (s *Service) transition(ctx context.Context, actor Actor, workflowID string, allowed func(identity.Role) bool, apply func(*workflow.Workflow, time.Time) error) (*workflow.Workflow, error) {
+	if err := s.authorize(ctx, actor, allowed); err != nil {
 		return nil, err
 	}
 	return s.deps.Store.Update(ctx, actor.WorkspaceID, workflowID, func(w *workflow.Workflow) error {

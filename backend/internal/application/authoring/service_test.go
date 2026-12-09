@@ -204,7 +204,7 @@ func TestPublishAndLifecycle(t *testing.T) {
 			want workflow.Status
 		}{
 			{"publish v1", func() (*workflow.Workflow, error) { return f.svc.Publish(ctx, editor, w.ID(), v1.ID()) }, workflow.StatusActive},
-			{"pause", func() (*workflow.Workflow, error) { return f.svc.Pause(ctx, owner, w.ID()) }, workflow.StatusPaused},
+			{"pause", func() (*workflow.Workflow, error) { return f.svc.Pause(ctx, editor, w.ID()) }, workflow.StatusPaused},
 			{"publish v2 while paused", func() (*workflow.Workflow, error) {
 				v2, err := f.svc.SaveVersion(ctx, editor, w.ID(), []byte(publishableDefinition))
 				if err != nil {
@@ -212,7 +212,7 @@ func TestPublishAndLifecycle(t *testing.T) {
 				}
 				return f.svc.Publish(ctx, editor, w.ID(), v2.ID())
 			}, workflow.StatusPaused},
-			{"resume", func() (*workflow.Workflow, error) { return f.svc.Resume(ctx, owner, w.ID()) }, workflow.StatusActive},
+			{"resume", func() (*workflow.Workflow, error) { return f.svc.Resume(ctx, editor, w.ID()) }, workflow.StatusActive},
 			{"archive", func() (*workflow.Workflow, error) { return f.svc.Archive(ctx, owner, w.ID()) }, workflow.StatusArchived},
 		}
 		for _, step := range steps {
@@ -247,7 +247,7 @@ func TestPublishAndLifecycle(t *testing.T) {
 
 	// ErrForbidden llega aun para un workflow inexistente: la autorización
 	// corre antes de buscar, así el actor no aprende qué IDs existen.
-	// Pausar, reanudar y archivar son solo del owner; el editor publica.
+	// El editor publica, pausa y reanuda; archivar (irreversible) es solo del owner.
 	forbidden := []struct {
 		name  string
 		actor Actor
@@ -255,8 +255,8 @@ func TestPublishAndLifecycle(t *testing.T) {
 	}{
 		{"viewer cannot publish", viewer, func(f *fixture, a Actor, id string) error { _, err := f.svc.Publish(ctx, a, id, "any"); return err }},
 		{"viewer cannot pause", viewer, func(f *fixture, a Actor, id string) error { _, err := f.svc.Pause(ctx, a, id); return err }},
-		{"editor cannot pause", editor, func(f *fixture, a Actor, id string) error { _, err := f.svc.Pause(ctx, a, id); return err }},
-		{"editor cannot resume", editor, func(f *fixture, a Actor, id string) error { _, err := f.svc.Resume(ctx, a, id); return err }},
+		{"viewer cannot resume", viewer, func(f *fixture, a Actor, id string) error { _, err := f.svc.Resume(ctx, a, id); return err }},
+		{"viewer cannot archive", viewer, func(f *fixture, a Actor, id string) error { _, err := f.svc.Archive(ctx, a, id); return err }},
 		{"editor cannot archive", editor, func(f *fixture, a Actor, id string) error { _, err := f.svc.Archive(ctx, a, id); return err }},
 	}
 	for _, tt := range forbidden {
