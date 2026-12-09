@@ -7,6 +7,7 @@ import (
 
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/pressly/goose/v3"
 )
 
 var schemaTables = []string{"users", "workspaces", "workspace_members", "workflows", "workflow_versions"}
@@ -19,11 +20,18 @@ func migratedTestDatabase(t *testing.T) *pgxpool.Pool {
 	if err != nil {
 		t.Fatalf("new migrator: %v", err)
 	}
-	defer migrator.Close()
+	t.Cleanup(func() { closeMigrator(t, migrator) })
 	if _, err := migrator.Up(context.Background()); err != nil {
 		t.Fatalf("migrate up: %v", err)
 	}
 	return pool
+}
+
+func closeMigrator(t *testing.T, migrator *goose.Provider) {
+	t.Helper()
+	if err := migrator.Close(); err != nil {
+		t.Errorf("close migrator: %v", err)
+	}
 }
 
 func tableExists(t *testing.T, pool *pgxpool.Pool, table string) bool {
@@ -44,7 +52,7 @@ func TestMigrationsUpDownUp(t *testing.T) {
 	if err != nil {
 		t.Fatalf("new migrator: %v", err)
 	}
-	defer migrator.Close()
+	t.Cleanup(func() { closeMigrator(t, migrator) })
 	total := len(migrator.ListSources())
 
 	assertSchema := func(step string, wantTables bool) {

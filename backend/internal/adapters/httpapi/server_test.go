@@ -39,7 +39,8 @@ func TestServeCompletesInFlightRequestsOnShutdown(t *testing.T) {
 			respCh <- result{err: err}
 			return
 		}
-		defer resp.Body.Close()
+		// Cliente de prueba: un error al cerrar el body no afecta lo que se verifica.
+		defer func() { _ = resp.Body.Close() }()
 		b, err := io.ReadAll(resp.Body)
 		respCh <- result{body: string(b), err: err}
 	}()
@@ -81,7 +82,7 @@ func TestServeReturnsErrorWhenShutdownTimesOut(t *testing.T) {
 	go func() {
 		resp, err := http.Get("http://" + ln.Addr().String())
 		if err == nil {
-			resp.Body.Close()
+			_ = resp.Body.Close()
 		}
 	}()
 

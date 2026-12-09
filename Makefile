@@ -11,7 +11,8 @@ GO_TEST_FLAGS ?=
 
 .DEFAULT_GOAL := help
 .PHONY: help up down logs ps \
-	backend-run backend-fmt backend-fmt-check backend-vet backend-test backend-test-integration backend-build 	db-migrate db-rollback db-status \
+	backend-run backend-fmt backend-fmt-check backend-vet backend-test backend-test-integration backend-build \
+	db-migrate db-rollback db-status \
 	frontend-install frontend-dev frontend-lint frontend-format-check frontend-typecheck frontend-test frontend-build \
 	check
 
@@ -19,7 +20,7 @@ help: ## Lista los comandos disponibles
 	@grep -E '^[a-zA-Z_-]+:.*?## ' Makefile | awk 'BEGIN {FS = ":.*?## "}; {printf "  %-26s %s\n", $$1, $$2}'
 
 # --- Docker Compose ---
-up: ## Levanta PostgreSQL y el API (build incluido)
+up: ## Levanta PostgreSQL, aplica migraciones y arranca el API (build incluido)
 	docker compose up -d --build
 
 down: ## Detiene los servicios (conserva el volumen de datos)
