@@ -763,3 +763,4 @@ Rules the spec left open, decided while implementing Milestone 1 (2026-12-04). T
 - **ValueExpression:** `concat` takes two or more arguments; the other operations take exactly one. A `reference` with an empty `path` refers to the whole output of the node.
 - **Condition branches:** each of the `true` and `false` ports has zero or one outgoing edge. A missing edge ends that branch, and the execution succeeds when that branch is selected (§5.4). This resolves the wording "exactly two outgoing edges" in §3.1.
 - **Versions:** `published_at` records the first publish of a version; republishing does not overwrite it.
+- **Lifecycle permissions (2026-12-09):** pause, resume and archive are owner only. Editors create, edit and publish (§7) but do not decide whether a workflow runs: archiving is irreversible, and pausing or resuming switches production executions on or off. Enforced by the authoring use cases, not by the domain validator.

@@ -204,7 +204,7 @@ func TestPublishAndLifecycle(t *testing.T) {
 			want workflow.Status
 		}{
 			{"publish v1", func() (*workflow.Workflow, error) { return f.svc.Publish(ctx, editor, w.ID(), v1.ID()) }, workflow.StatusActive},
-			{"pause", func() (*workflow.Workflow, error) { return f.svc.Pause(ctx, editor, w.ID()) }, workflow.StatusPaused},
+			{"pause", func() (*workflow.Workflow, error) { return f.svc.Pause(ctx, owner, w.ID()) }, workflow.StatusPaused},
 			{"publish v2 while paused", func() (*workflow.Workflow, error) {
 				v2, err := f.svc.SaveVersion(ctx, editor, w.ID(), []byte(publishableDefinition))
 				if err != nil {
@@ -229,7 +229,7 @@ func TestPublishAndLifecycle(t *testing.T) {
 	t.Run("invalid transition is reported and not stored", func(t *testing.T) {
 		f := newFixture(t)
 		w, _ := f.create(t, publishableDefinition)
-		if _, err := f.svc.Pause(ctx, editor, w.ID()); !errors.Is(err, workflow.ErrInvalidTransition) {
+		if _, err := f.svc.Pause(ctx, owner, w.ID()); !errors.Is(err, workflow.ErrInvalidTransition) {
 			t.Fatalf("err = %v, want ErrInvalidTransition", err)
 		}
 		stored, _ := f.store.Get(ctx, workspaceA, w.ID())
@@ -245,22 +245,35 @@ func TestPublishAndLifecycle(t *testing.T) {
 		assertValidation(t, err, workflow.CodeMissingTrigger)
 	})
 
-	// Un viewer recibe ErrForbidden aun para un workflow inexistente: la
-	// autorización corre antes de buscar, así no aprende qué IDs existen.
-	forbidden := map[string]func(*fixture, string) error{
-		"publish": func(f *fixture, id string) error { _, err := f.svc.Publish(ctx, viewer, id, "any"); return err },
-		"pause":   func(f *fixture, id string) error { _, err := f.svc.Pause(ctx, viewer, id); return err },
-		"resume":  func(f *fixture, id string) error { _, err := f.svc.Resume(ctx, viewer, id); return err },
-		"archive": func(f *fixture, id string) error { _, err := f.svc.Archive(ctx, viewer, id); return err },
+	// ErrForbidden llega aun para un workflow inexistente: la autorización
+	// corre antes de buscar, así el actor no aprende qué IDs existen.
+	// Pausar, reanudar y archivar son solo del owner; el editor publica.
+	forbidden := []struct {
+		name  string
+		actor Actor
+		op    func(*fixture, Actor, string) error
+	}{
+		{"viewer cannot publish", viewer, func(f *fixture, a Actor, id string) error { _, err := f.svc.Publish(ctx, a, id, "any"); return err }},
+		{"viewer cannot pause", viewer, func(f *fixture, a Actor, id string) error { _, err := f.svc.Pause(ctx, a, id); return err }},
+		{"editor cannot pause", editor, func(f *fixture, a Actor, id string) error { _, err := f.svc.Pause(ctx, a, id); return err }},
+		{"editor cannot resume", editor, func(f *fixture, a Actor, id string) error { _, err := f.svc.Resume(ctx, a, id); return err }},
+		{"editor cannot archive", editor, func(f *fixture, a Actor, id string) error { _, err := f.svc.Archive(ctx, a, id); return err }},
 	}
-	for name, op := range forbidden {
-		t.Run("viewer cannot "+name, func(t *testing.T) {
+	for _, tt := range forbidden {
+		t.Run(tt.name, func(t *testing.T) {
 			f := newFixture(t)
-			w, _ := f.create(t, publishableDefinition)
+			w, v := f.create(t, publishableDefinition)
+			if _, err := f.svc.Publish(ctx, owner, w.ID(), v.ID()); err != nil {
+				t.Fatalf("publish: %v", err)
+			}
 			for _, id := range []string{w.ID(), "does-not-exist"} {
-				if err := op(f, id); !errors.Is(err, ErrForbidden) {
-					t.Errorf("%s(%s) err = %v, want ErrForbidden", name, id, err)
+				if err := tt.op(f, tt.actor, id); !errors.Is(err, ErrForbidden) {
+					t.Errorf("%s(%s) err = %v, want ErrForbidden", tt.name, id, err)
 				}
+			}
+			stored, _ := f.store.Get(ctx, workspaceA, w.ID())
+			if stored.Status() != workflow.StatusActive {
+				t.Errorf("stored status = %s, want ACTIVE", stored.Status())
 			}
 		})
 	}

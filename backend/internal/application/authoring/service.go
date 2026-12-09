@@ -154,7 +154,7 @@ func (s *Service) Archive(ctx context.Context, actor Actor, workflowID string) (
 }
 
 func (s *Service) transition(ctx context.Context, actor Actor, workflowID string, apply func(*workflow.Workflow, time.Time) error) (*workflow.Workflow, error) {
-	if err := s.authorize(ctx, actor, identity.Role.CanEditWorkflows); err != nil {
+	if err := s.authorize(ctx, actor, identity.Role.CanManageWorkflowLifecycle); err != nil {
 		return nil, err
 	}
 	return s.deps.Store.Update(ctx, actor.WorkspaceID, workflowID, func(w *workflow.Workflow) error {

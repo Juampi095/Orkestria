@@ -21,7 +21,13 @@ func (r Role) CanReadWorkflows() bool {
 	return r == RoleOwner || r == RoleEditor || r == RoleViewer
 }
 
-// CanEditWorkflows: owner y editor crean, editan, publican, pausan y archivan.
+// CanEditWorkflows: owner y editor crean, editan y publican.
 func (r Role) CanEditWorkflows() bool {
 	return r == RoleOwner || r == RoleEditor
+}
+
+// CanManageWorkflowLifecycle: solo el owner pausa, reanuda y archiva. Archivar
+// es irreversible y pausar/reanudar decide si el workflow corre en producción.
+func (r Role) CanManageWorkflowLifecycle() bool {
+	return r == RoleOwner
 }
