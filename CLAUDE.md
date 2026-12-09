@@ -47,7 +47,7 @@ Frontend — layout objetivo en spec §13 (`src/app`, `features/*`, `components`
 ## Convenciones
 
 - Código, identificadores, nombres de archivo, errores y commits en **inglés**. Comentarios en **castellano**, solo cuando aportan contexto que el código no expresa.
-- Go: `gofmt`, `go vet`; errores envueltos con `%w` y contexto; `context.Context` como primer parámetro, nunca guardado en structs; timeouts en toda llamada externa.
+- Go: `gofmt`, `go vet`, `golangci-lint` (config en `backend/.golangci.yml`, versión fijada en CI); errores envueltos con `%w` y contexto; `context.Context` como primer parámetro, nunca guardado en structs; timeouts en toda llamada externa.
 - TS: strict, sin `any`; no `useEffect` para valores derivados; no `useMemo`/`useCallback` sin necesidad medida.
 - Sin abstracciones prematuras, sin código muerto, sin dependencias sin justificar (evaluar primero la stdlib / lo ya instalado).
 

@@ -11,7 +11,7 @@ GO_TEST_FLAGS ?=
 
 .DEFAULT_GOAL := help
 .PHONY: help up down logs ps \
-	backend-run backend-fmt backend-fmt-check backend-vet backend-test backend-test-integration backend-build \
+	backend-run backend-fmt backend-fmt-check backend-vet backend-lint backend-test backend-test-integration backend-build \
 	db-migrate db-rollback db-status \
 	frontend-install frontend-dev frontend-lint frontend-format-check frontend-typecheck frontend-test frontend-build \
 	check
@@ -44,6 +44,9 @@ backend-fmt-check: ## Falla si hay código Go sin formatear
 
 backend-vet: ## Análisis estático con go vet
 	cd backend && go vet ./...
+
+backend-lint: ## golangci-lint (misma versión que CI, ver ci.yml)
+	cd backend && golangci-lint run ./...
 
 backend-test: ## Tests unitarios (los de integración se saltean sin base)
 	cd backend && go test -race $(GO_TEST_FLAGS) ./...
@@ -87,4 +90,4 @@ frontend-build: ## Build de producción
 	cd frontend && npm run build
 
 # --- Agregado ---
-check: backend-fmt-check backend-vet backend-test backend-build frontend-format-check frontend-lint frontend-typecheck frontend-test frontend-build ## Todos los checks de CI
+check: backend-fmt-check backend-vet backend-lint backend-test backend-build frontend-format-check frontend-lint frontend-typecheck frontend-test frontend-build ## Todos los checks de CI

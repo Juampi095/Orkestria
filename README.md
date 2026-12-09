@@ -101,6 +101,7 @@ The public demo will use fictional data, fixed sample workflows, controlled endp
 
 - Docker with Docker Compose
 - Go 1.26+
+- golangci-lint v2.16.0, the version pinned in CI (`go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.16.0`)
 - Node.js 24+ (see `frontend/.nvmrc`)
 - GNU Make and a POSIX shell (on Windows, Git Bash)
 
@@ -134,7 +135,7 @@ make backend-run
 | Command | Purpose |
 |---|---|
 | `make help` | List all commands |
-| `make check` | Run every CI check locally (Go format, vet, tests, build; frontend format, lint, typecheck, tests, build) |
+| `make check` | Run every CI check locally (Go format, vet, golangci-lint, tests, build; frontend format, lint, typecheck, tests, build) |
 | `make backend-test` | Go unit tests (integration tests skip without a database) |
 | `make backend-test-integration` | Go tests including PostgreSQL integration, using `DATABASE_URL` from `.env` |
 | `make frontend-test` | Frontend tests with Vitest |
