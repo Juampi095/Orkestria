@@ -1,0 +1,7 @@
+# Configuración de golangci-lint v2. La versión del binario se fija en CI
+# (.github/workflows/ci.yml); localmente usar la misma.
+version: "2"
+
+linters:
+  # standard = errcheck, govet, ineffassign, staticcheck, unused.
+  default: standard

@@ -11,7 +11,8 @@ GO_TEST_FLAGS ?=
 
 .DEFAULT_GOAL := help
 .PHONY: help up down logs ps \
-	backend-run backend-fmt backend-fmt-check backend-vet backend-test backend-test-integration backend-build \
+	backend-run backend-fmt backend-fmt-check backend-vet backend-lint backend-test backend-test-integration backend-build \
+	db-migrate db-rollback db-status \
 	frontend-install frontend-dev frontend-lint frontend-format-check frontend-typecheck frontend-test frontend-build \
 	check
 
@@ -19,7 +20,7 @@ help: ## Lista los comandos disponibles
 	@grep -E '^[a-zA-Z_-]+:.*?## ' Makefile | awk 'BEGIN {FS = ":.*?## "}; {printf "  %-26s %s\n", $$1, $$2}'
 
 # --- Docker Compose ---
-up: ## Levanta PostgreSQL y el API (build incluido)
+up: ## Levanta PostgreSQL, aplica migraciones y arranca el API (build incluido)
 	docker compose up -d --build
 
 down: ## Detiene los servicios (conserva el volumen de datos)
@@ -44,14 +45,27 @@ backend-fmt-check: ## Falla si hay código Go sin formatear
 backend-vet: ## Análisis estático con go vet
 	cd backend && go vet ./...
 
+backend-lint: ## golangci-lint (misma versión que CI, ver ci.yml)
+	cd backend && golangci-lint run ./...
+
 backend-test: ## Tests unitarios (los de integración se saltean sin base)
 	cd backend && go test -race $(GO_TEST_FLAGS) ./...
 
 backend-test-integration: ## Tests incluyendo integración contra PostgreSQL (usa DATABASE_URL de .env)
 	cd backend && ORKESTRIA_TEST_DATABASE_URL="$(TEST_DATABASE_URL)" go test -race -count=1 $(GO_TEST_FLAGS) ./...
 
-backend-build: ## Compila el binario del API en backend/bin/
-	cd backend && go build -o bin/api ./cmd/api
+backend-build: ## Compila los binarios (api, migrate) en backend/bin/
+	cd backend && go build -o bin/ ./cmd/...
+
+# --- Migraciones (usan DATABASE_URL de .env) ---
+db-migrate: ## Aplica las migraciones pendientes
+	cd backend && go run ./cmd/migrate up
+
+db-rollback: ## Revierte la última migración aplicada
+	cd backend && go run ./cmd/migrate down
+
+db-status: ## Lista las migraciones y su estado
+	cd backend && go run ./cmd/migrate status
 
 # --- Frontend ---
 frontend-install: ## Instala dependencias exactas desde package-lock.json
@@ -76,4 +90,4 @@ frontend-build: ## Build de producción
 	cd frontend && npm run build
 
 # --- Agregado ---
-check: backend-fmt-check backend-vet backend-test backend-build frontend-format-check frontend-lint frontend-typecheck frontend-test frontend-build ## Todos los checks de CI
+check: backend-fmt-check backend-vet backend-lint backend-test backend-build frontend-format-check frontend-lint frontend-typecheck frontend-test frontend-build ## Todos los checks de CI

@@ -698,6 +698,13 @@ Implement in small vertical milestones. Do not generate the entire project in on
 - Publish/pause/archive lifecycle.
 - Unit and integration tests.
 
+### Milestone 1.5 — Authentication and workflow API
+- Added by [ADR-011](decisions/ADR-011-defer-authentication-from-m1.md): Milestone 1 ships without HTTP endpoints.
+- Authentication and authorization from §7 (Argon2id, short-lived JWT, owner bootstrap command).
+- Workflow endpoints from §8, plus `POST /workflows/{workflowId}/resume` ([ADR-012](decisions/ADR-012-workflow-validation-levels-and-paused-publish.md)).
+- Request body limits before decoding definitions.
+- API tests for tenant isolation and authorization.
+
 ### Milestone 2 — Execution engine
 - Execution and node execution state machines.
 - Durable PostgreSQL queue and worker lease.
@@ -741,3 +748,19 @@ Each milestone must end with a short summary of changed files, commands run, tes
 - Confirm the exact currently available Gemini Free Tier model and rate limits immediately before configuring the local provider; do not hard-code assumptions into domain logic.
 - Use fictional data only in public demos and external LLM tests.
 
+---
+
+## 17. Clarifications approved during implementation
+
+Rules the spec left open, decided while implementing Milestone 1 (2026-12-04). They are enforced by the domain validator in `backend/internal/domain/workflow`.
+
+- **Element ids:** node and edge ids are 1–64 characters of letters, digits, `_` or `-`.
+- **Workflow metadata:** name is required, at most 100 characters after trimming; description at most 1000 characters.
+- **`ai.classify`:** instruction at most 500 characters; each category at most 100 characters.
+- **`ai.extract`:** at most 20 fields; field name at most 64 characters; field description at most 500 characters. Like the classify instruction, everything here ends up in the model prompt, so it is bounded for cost and prompt-injection surface.
+- **Text input:** the NUL character is rejected in workflow name, description and anywhere in a definition (values and keys). It has no legitimate use, and PostgreSQL rejects it in both `text` and `jsonb`.
+- **`action.http`:** header values and `body` are ValueExpressions (a static value is a `literal`). `retry_policy` accepts only `max_attempts` (1–3). Headers that carry credentials (`Authorization`, `Proxy-Authorization`, `Cookie`, `X-Api-Key`) and URLs with embedded user info are rejected: credentials go through `connection_id`. `timeout_ms` is 1–15,000.
+- **ValueExpression:** `concat` takes two or more arguments; the other operations take exactly one. A `reference` with an empty `path` refers to the whole output of the node.
+- **Condition branches:** each of the `true` and `false` ports has zero or one outgoing edge. A missing edge ends that branch, and the execution succeeds when that branch is selected (§5.4). This resolves the wording "exactly two outgoing edges" in §3.1.
+- **Versions:** `published_at` records the first publish of a version; republishing does not overwrite it.
+- **Lifecycle permissions (2026-12-09):** owners and editors can pause and resume; only owners can archive. Pausing is the emergency brake, so whoever edits a workflow must be able to stop it, and resuming adds no risk beyond what publishing already allows. Archiving is irreversible, so it stays with the owner. Enforced by the authoring use cases, not by the domain validator.

@@ -11,7 +11,7 @@ Plataforma de automatización de workflows de negocio asistida por IA: editor vi
 | `docs/prompts/backend-prompt.md` | Metodología para tareas de backend |
 | `docs/prompts/frontend-prompt.md` | Metodología para tareas de frontend |
 
-No reabrir decisiones aprobadas (ADR-001..010). Un cambio de arquitectura requiere un ADR breve. Si dos fuentes se contradicen: describir el conflicto y proponer solución antes de tocar la fuente de verdad. No inventar endpoints, tablas, estados ni reglas: distinguir **definido / inferencia razonable / pendiente de decisión**.
+No reabrir decisiones aprobadas (ADR-001..010 en la spec; ADR-011 en adelante en `docs/architecture/decisions/`). Un cambio de arquitectura requiere un ADR breve. Si dos fuentes se contradicen: describir el conflicto y proponer solución antes de tocar la fuente de verdad. No inventar endpoints, tablas, estados ni reglas: distinguir **definido / inferencia razonable / pendiente de decisión**.
 
 ## Stack y estructura
 
@@ -26,10 +26,15 @@ docker-compose.yml, Makefile, .env.example en la raíz
 Backend — monolito modular con límites hexagonales. Layout actual y dirección de dependencias:
 
 - `cmd/api` — entrypoint y wiring (config → logger → DB → HTTP).
+- `cmd/migrate` — aplica/revierte migraciones (`up`, `down`, `status`); corre como paso separado, nunca dentro del API.
 - `internal/platform/config` — configuración por variables de entorno.
 - `internal/adapters/httpapi` — router, handlers, ciclo de vida del servidor.
-- `internal/adapters/postgres` — persistencia.
-- Futuro (spec §13): `internal/domain/*`, `internal/application/*`, ports. El dominio **no importa** HTTP, PostgreSQL, SDKs ni providers.
+- `internal/adapters/postgres` — persistencia y migraciones SQL embebidas (goose, `migrations/NNNNN_*.sql` con Up y Down).
+- `internal/platform/ids` — generación de UUID v4 (stdlib).
+- `internal/domain/workflow` — agregado Workflow (ciclo de vida), versiones inmutables, registry de nodos y validación del grafo. Sin dependencias fuera de la stdlib.
+- `internal/domain/identity` — roles de workspace y sus permisos.
+- `internal/application/authoring` — casos de uso de autoría (crear, versionar, publicar, pausar, reanudar, archivar, consultar) con autorización por rol. Define sus puertos (`WorkflowStore`, `MembershipReader`); los repositorios de `postgres` los implementan. Todavía sin wiring en `cmd/api` (llega con M1.5, ADR-011).
+- El dominio **no importa** HTTP, PostgreSQL, SDKs ni providers; la aplicación no importa adaptadores.
 
 Crear un paquete solo cuando tenga código real; nada de carpetas vacías ni interfaces sin consumidor. Las interfaces se definen en el paquete que las consume.
 
@@ -37,12 +42,12 @@ Frontend — layout objetivo en spec §13 (`src/app`, `features/*`, `components`
 
 ## Comandos
 
-`make help` lista todo. Los principales: `make up` (Postgres + API en Docker), `make check` (todos los checks de CI), `make backend-test-integration` (tests contra Postgres usando `DATABASE_URL` de `.env`). CI (`.github/workflows/ci.yml`) corre los mismos comandos.
+`make help` lista todo. Los principales: `make up` (Postgres + API en Docker), `make check` (todos los checks de CI), `make backend-test-integration` (tests contra Postgres usando `DATABASE_URL` de `.env`; cada test crea su propia base temporal), `make db-migrate` / `db-rollback` / `db-status`. CI (`.github/workflows/ci.yml`) corre los mismos comandos.
 
 ## Convenciones
 
 - Código, identificadores, nombres de archivo, errores y commits en **inglés**. Comentarios en **castellano**, solo cuando aportan contexto que el código no expresa.
-- Go: `gofmt`, `go vet`; errores envueltos con `%w` y contexto; `context.Context` como primer parámetro, nunca guardado en structs; timeouts en toda llamada externa.
+- Go: `gofmt`, `go vet`, `golangci-lint` (config en `backend/.golangci.yml`, versión fijada en CI); errores envueltos con `%w` y contexto; `context.Context` como primer parámetro, nunca guardado en structs; timeouts en toda llamada externa.
 - TS: strict, sin `any`; no `useEffect` para valores derivados; no `useMemo`/`useCallback` sin necesidad medida.
 - Sin abstracciones prematuras, sin código muerto, sin dependencias sin justificar (evaluar primero la stdlib / lo ya instalado).
 
