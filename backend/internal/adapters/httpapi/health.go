@@ -24,7 +24,9 @@ func NewRouter(logger *slog.Logger, db Pinger) http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", handleHealthz)
 	mux.Handle("GET /readyz", handleReadyz(logger, db))
-	return mux
+	// Orden: el request id existe antes de loguear, y el recover queda dentro
+	// del access log para que un panic se registre con su status 500.
+	return withRequestID(withAccessLog(logger, withRecover(logger, mux)))
 }
 
 // handleHealthz responde si el proceso está vivo. No consulta dependencias a propósito:
