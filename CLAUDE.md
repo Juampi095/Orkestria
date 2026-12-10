@@ -36,7 +36,7 @@ Backend — monolito modular con límites hexagonales. Layout actual y direcció
 - `internal/domain/identity` — usuarios, workspaces, roles y sus permisos; validación de email, contraseña y nombre de workspace.
 - `internal/application/auth` — login, renovación del token, usuario actual y bootstrap de la cuenta owner. Define sus puertos (`UserStore`, `OwnerStore`, `PasswordHasher`, `TokenIssuer`).
 - `internal/adapters/security` — Argon2id (hash de contraseñas) y firma/verificación de JWT HS256.
-- `internal/application/authoring` — casos de uso de autoría (crear, versionar, publicar, pausar, reanudar, archivar, consultar) con autorización por rol. Define sus puertos (`WorkflowStore`, `MembershipReader`); los repositorios de `postgres` los implementan. Todavía sin wiring en `cmd/api` (llega con M1.5, ADR-011).
+- `internal/application/authoring` — casos de uso de autoría (crear, versionar, publicar, pausar, reanudar, archivar, consultar) con autorización por rol. Define sus puertos (`WorkflowStore`, `MembershipReader`); los repositorios de `postgres` los implementan. Expuestos por HTTP en `/api/v1/workflows` (M1.5); el workspace llega en el header `X-Workspace-ID` y la membresía la valida el caso de uso.
 - El dominio **no importa** HTTP, PostgreSQL, SDKs ni providers; la aplicación no importa adaptadores.
 
 Crear un paquete solo cuando tenga código real; nada de carpetas vacías ni interfaces sin consumidor. Las interfaces se definen en el paquete que las consume.

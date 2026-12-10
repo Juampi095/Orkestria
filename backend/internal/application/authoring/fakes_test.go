@@ -4,7 +4,9 @@ import (
 	"context"
 	"fmt"
 	"slices"
+	"strings"
 	"sync"
+	"time"
 
 	"github.com/Juampi095/Orkestria/backend/internal/domain/identity"
 	"github.com/Juampi095/Orkestria/backend/internal/domain/workflow"
@@ -66,16 +68,32 @@ func (s *fakeStore) Get(_ context.Context, workspaceID, workflowID string) (*wor
 	return s.lookup(workspaceID, workflowID)
 }
 
-func (s *fakeStore) List(_ context.Context, workspaceID string) ([]*workflow.Workflow, error) {
+func (s *fakeStore) List(_ context.Context, workspaceID string, after *WorkflowCursor, limit int) ([]*workflow.Workflow, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	// newestFirst ordena por (updated_at DESC, id DESC), como el repositorio.
+	newestFirst := func(updatedA time.Time, idA string, updatedB time.Time, idB string) int {
+		if c := updatedB.Compare(updatedA); c != 0 {
+			return c
+		}
+		return strings.Compare(idB, idA)
+	}
 	var out []*workflow.Workflow
 	for _, w := range s.workflows {
-		if w.WorkspaceID() == workspaceID {
-			out = append(out, cloneWorkflow(w))
+		if w.WorkspaceID() != workspaceID {
+			continue
 		}
+		if after != nil && newestFirst(w.UpdatedAt(), w.ID(), after.UpdatedAt, after.ID) <= 0 {
+			continue
+		}
+		out = append(out, cloneWorkflow(w))
 	}
-	slices.SortFunc(out, func(a, b *workflow.Workflow) int { return b.UpdatedAt().Compare(a.UpdatedAt()) })
+	slices.SortFunc(out, func(a, b *workflow.Workflow) int {
+		return newestFirst(a.UpdatedAt(), a.ID(), b.UpdatedAt(), b.ID())
+	})
+	if len(out) > limit {
+		out = out[:limit]
+	}
 	return out, nil
 }
 

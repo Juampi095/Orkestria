@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"testing"
 	"time"
 
@@ -145,7 +146,7 @@ func TestCreateWorkflow(t *testing.T) {
 			} else {
 				assertValidation(t, err, tt.wantCode)
 			}
-			if list, _ := f.store.List(context.Background(), workspaceA); len(list) != 0 {
+			if list, _ := f.store.List(context.Background(), workspaceA, nil, MaxPageSize); len(list) != 0 {
 				t.Error("a rejected create stored a workflow")
 			}
 		})
@@ -310,9 +311,9 @@ func TestReadWorkflows(t *testing.T) {
 	})
 
 	t.Run("list for viewer", func(t *testing.T) {
-		list, err := f.svc.ListWorkflows(ctx, viewer)
-		if err != nil || len(list) != 2 {
-			t.Fatalf("list = %d items, err %v; want 2", len(list), err)
+		page, err := f.svc.ListWorkflows(ctx, viewer, ListWorkflowsInput{})
+		if err != nil || len(page.Workflows) != 2 || page.Next != nil {
+			t.Fatalf("list = %d items, next %v, err %v; want 2 and no next page", len(page.Workflows), page.Next, err)
 		}
 	})
 
@@ -320,8 +321,8 @@ func TestReadWorkflows(t *testing.T) {
 		if _, err := f.svc.GetWorkflow(ctx, ownerOfB, w.ID()); !errors.Is(err, workflow.ErrWorkflowNotFound) {
 			t.Errorf("get err = %v, want ErrWorkflowNotFound", err)
 		}
-		if list, err := f.svc.ListWorkflows(ctx, ownerOfB); err != nil || len(list) != 0 {
-			t.Errorf("list = %d items, err %v; want empty", len(list), err)
+		if page, err := f.svc.ListWorkflows(ctx, ownerOfB, ListWorkflowsInput{}); err != nil || len(page.Workflows) != 0 {
+			t.Errorf("list = %d items, err %v; want empty", len(page.Workflows), err)
 		}
 	})
 
@@ -329,17 +330,125 @@ func TestReadWorkflows(t *testing.T) {
 		if _, err := f.svc.GetWorkflow(ctx, outsider, w.ID()); !errors.Is(err, ErrForbidden) {
 			t.Errorf("get err = %v, want ErrForbidden", err)
 		}
-		if _, err := f.svc.ListWorkflows(ctx, outsider); !errors.Is(err, ErrForbidden) {
+		if _, err := f.svc.ListWorkflows(ctx, outsider, ListWorkflowsInput{}); !errors.Is(err, ErrForbidden) {
 			t.Errorf("list err = %v, want ErrForbidden", err)
 		}
 	})
+}
+
+// TestProblemPathsPointIntoTheInput: los problemas de la definición quedan
+// bajo /definition y los de los metadatos en la raíz, como en el body del API.
+func TestProblemPathsPointIntoTheInput(t *testing.T) {
+	ctx := context.Background()
+	f := newFixture(t)
+	w, _ := f.create(t, draftDefinition)
+	badIDs := `{"schema_version": "1.0", "nodes": [{"id": "bad id", "type": "data.transform"}], "edges": []}`
+
+	_, saveErr := f.svc.SaveVersion(ctx, editor, w.ID(), []byte(badIDs))
+	_, _, createErr := f.svc.CreateWorkflow(ctx, editor, CreateWorkflowInput{Name: "x", Definition: []byte(badIDs)})
+	_, _, parseErr := f.svc.CreateWorkflow(ctx, editor, CreateWorkflowInput{Name: "x", Definition: []byte(`[]`)})
+	_, _, nameErr := f.svc.CreateWorkflow(ctx, editor, CreateWorkflowInput{Name: " ", Definition: []byte(draftDefinition)})
+	tests := []struct {
+		name     string
+		err      error
+		wantPath string
+	}{
+		{"save version", saveErr, "/definition/nodes/0/id"},
+		{"create", createErr, "/definition/nodes/0/id"},
+		{"unparseable definition", parseErr, "/definition"},
+		{"workflow metadata", nameErr, "/name"},
+	}
+	for _, tt := range tests {
+		var verr *workflow.ValidationError
+		if !errors.As(tt.err, &verr) || len(verr.Problems) != 1 || verr.Problems[0].Path != tt.wantPath {
+			t.Errorf("%s: err = %v, want one problem at %s", tt.name, tt.err, tt.wantPath)
+		}
+	}
+}
+
+func TestListWorkflowsPagination(t *testing.T) {
+	ctx := context.Background()
+	f := newFixture(t)
+	// Cada create avanza el reloj: el último creado es el más reciente.
+	var want []string
+	for range 5 {
+		w, _ := f.create(t, draftDefinition)
+		want = append([]string{w.ID()}, want...)
+	}
+
+	var got []string
+	var after *WorkflowCursor
+	pages := 0
+	for {
+		page, err := f.svc.ListWorkflows(ctx, viewer, ListWorkflowsInput{Limit: 2, After: after})
+		if err != nil {
+			t.Fatalf("page %d: %v", pages, err)
+		}
+		pages++
+		for _, w := range page.Workflows {
+			got = append(got, w.ID())
+		}
+		if page.Next == nil {
+			break
+		}
+		last := page.Workflows[len(page.Workflows)-1]
+		if page.Next.ID != last.ID() || !page.Next.UpdatedAt.Equal(last.UpdatedAt()) {
+			t.Errorf("next cursor %+v does not point at the last item %s", page.Next, last.ID())
+		}
+		after = page.Next
+	}
+	if pages != 3 || !slices.Equal(got, want) {
+		t.Errorf("walked %d pages: %v; want 3 pages: %v", pages, got, want)
+	}
+
+	t.Run("exact multiple of the page size has no empty trailing page", func(t *testing.T) {
+		page, err := f.svc.ListWorkflows(ctx, viewer, ListWorkflowsInput{Limit: 5})
+		if err != nil || len(page.Workflows) != 5 || page.Next != nil {
+			t.Errorf("got %d items, next %v, err %v; want 5 and no next page", len(page.Workflows), page.Next, err)
+		}
+	})
+}
+
+// limitSpy registra el límite que el servicio le pide al store.
+type limitSpy struct {
+	*fakeStore
+	limit int
+}
+
+func (s *limitSpy) List(ctx context.Context, workspaceID string, after *WorkflowCursor, limit int) ([]*workflow.Workflow, error) {
+	s.limit = limit
+	return s.fakeStore.List(ctx, workspaceID, after, limit)
+}
+
+func TestListWorkflowsNormalizesLimit(t *testing.T) {
+	tests := []struct {
+		limit, wantStoreLimit int
+	}{
+		{0, DefaultPageSize + 1},
+		{-3, DefaultPageSize + 1},
+		{1, 2},
+		{MaxPageSize, MaxPageSize + 1},
+		{MaxPageSize + 1, MaxPageSize + 1},
+	}
+	for _, tt := range tests {
+		f := newFixture(t)
+		spy := &limitSpy{fakeStore: f.store}
+		f.svc.deps.Store = spy
+		if _, err := f.svc.ListWorkflows(context.Background(), viewer, ListWorkflowsInput{Limit: tt.limit}); err != nil {
+			t.Fatal(err)
+		}
+		// El store recibe uno de más para detectar si hay página siguiente.
+		if spy.limit != tt.wantStoreLimit {
+			t.Errorf("limit %d: store asked for %d, want %d", tt.limit, spy.limit, tt.wantStoreLimit)
+		}
+	}
 }
 
 func TestMembershipLookupFailureIsNotForbidden(t *testing.T) {
 	f := newFixture(t)
 	boom := errors.New("database down")
 	f.svc.deps.Members = failingMembers{err: boom}
-	_, err := f.svc.ListWorkflows(context.Background(), owner)
+	_, err := f.svc.ListWorkflows(context.Background(), owner, ListWorkflowsInput{})
 	if !errors.Is(err, boom) || errors.Is(err, ErrForbidden) {
 		t.Fatalf("err = %v, want wrapped infrastructure error", err)
 	}

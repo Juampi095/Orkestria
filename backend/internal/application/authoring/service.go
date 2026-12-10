@@ -31,7 +31,9 @@ type Actor struct {
 type WorkflowStore interface {
 	Create(ctx context.Context, w *workflow.Workflow, v *workflow.Version) error
 	Get(ctx context.Context, workspaceID, workflowID string) (*workflow.Workflow, error)
-	List(ctx context.Context, workspaceID string) ([]*workflow.Workflow, error)
+	// List devuelve hasta limit workflows en orden (updated_at DESC, id DESC),
+	// empezando después de after (nil = desde el principio).
+	List(ctx context.Context, workspaceID string, after *WorkflowCursor, limit int) ([]*workflow.Workflow, error)
 	GetVersion(ctx context.Context, workspaceID, workflowID, versionID string) (*workflow.Version, error)
 	LatestVersion(ctx context.Context, workspaceID, workflowID string) (*workflow.Version, error)
 	Update(ctx context.Context, workspaceID, workflowID string, fn func(w *workflow.Workflow) error) (*workflow.Workflow, error)
@@ -84,7 +86,7 @@ func (s *Service) CreateWorkflow(ctx context.Context, actor Actor, in CreateWork
 	}
 	def, err := workflow.ParseDefinition(in.Definition)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, inDefinition(err)
 	}
 	now := s.deps.Now()
 	w, err := workflow.NewWorkflow(workflow.NewWorkflowParams{
@@ -102,7 +104,7 @@ func (s *Service) CreateWorkflow(ctx context.Context, actor Actor, in CreateWork
 		ID: s.deps.NewID(), Number: 1, Definition: def, CreatedBy: actor.UserID, Now: now,
 	}, s.deps.Limits)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, inDefinition(err)
 	}
 	if err := s.deps.Store.Create(ctx, w, v); err != nil {
 		return nil, nil, err
@@ -119,13 +121,35 @@ func (s *Service) SaveVersion(ctx context.Context, actor Actor, workflowID strin
 	// workflow para rechazar un JSON inválido.
 	def, err := workflow.ParseDefinition(definition)
 	if err != nil {
-		return nil, err
+		return nil, inDefinition(err)
 	}
-	return s.deps.Store.AddVersion(ctx, actor.WorkspaceID, workflowID, func(w *workflow.Workflow, number int) (*workflow.Version, error) {
+	v, err := s.deps.Store.AddVersion(ctx, actor.WorkspaceID, workflowID, func(w *workflow.Workflow, number int) (*workflow.Version, error) {
 		return w.NewVersion(workflow.NewVersionParams{
 			ID: s.deps.NewID(), Number: number, Definition: def, CreatedBy: actor.UserID, Now: s.deps.Now(),
 		}, s.deps.Limits)
 	})
+	if err != nil {
+		return nil, inDefinition(err)
+	}
+	return v, nil
+}
+
+// inDefinition ubica los problemas de una definición dentro del input. El
+// dominio los reporta relativos a la definición ("/nodes/0/id"); en el input
+// de CreateWorkflow y SaveVersion la definición está bajo "/definition", al
+// lado de name y description. Publish no los reubica: valida una versión ya
+// guardada, así que sus paths son relativos a la definición de esa versión.
+func inDefinition(err error) error {
+	var verr *workflow.ValidationError
+	if !errors.As(err, &verr) {
+		return err
+	}
+	problems := make([]workflow.Problem, len(verr.Problems))
+	for i, p := range verr.Problems {
+		p.Path = "/definition" + p.Path
+		problems[i] = p
+	}
+	return &workflow.ValidationError{Problems: problems}
 }
 
 // Publish publica una versión del workflow (ADR-012).
@@ -193,12 +217,57 @@ func (s *Service) GetWorkflow(ctx context.Context, actor Actor, workflowID strin
 	return details, nil
 }
 
-// ListWorkflows devuelve los workflows del workspace del actor.
-func (s *Service) ListWorkflows(ctx context.Context, actor Actor) ([]*workflow.Workflow, error) {
+// Tamaño de página del listado (decisión D4 de M1.5).
+const (
+	DefaultPageSize = 50
+	MaxPageSize     = 100
+)
+
+// WorkflowCursor marca el último workflow de una página. El listado ordena
+// por (UpdatedAt DESC, ID DESC) y la página siguiente empieza justo después.
+type WorkflowCursor struct {
+	UpdatedAt time.Time
+	ID        string
+}
+
+// ListWorkflowsInput pide una página. Limit fuera de 1..MaxPageSize se
+// normaliza (0 = DefaultPageSize); After nil pide la primera página.
+type ListWorkflowsInput struct {
+	Limit int
+	After *WorkflowCursor
+}
+
+// WorkflowPage es una página del listado. Next es nil en la última página.
+type WorkflowPage struct {
+	Workflows []*workflow.Workflow
+	Next      *WorkflowCursor
+}
+
+// ListWorkflows devuelve una página de los workflows del workspace del actor,
+// los editados más recientemente primero.
+func (s *Service) ListWorkflows(ctx context.Context, actor Actor, in ListWorkflowsInput) (WorkflowPage, error) {
 	if err := s.authorize(ctx, actor, identity.Role.CanReadWorkflows); err != nil {
-		return nil, err
+		return WorkflowPage{}, err
 	}
-	return s.deps.Store.List(ctx, actor.WorkspaceID)
+	limit := in.Limit
+	switch {
+	case limit <= 0:
+		limit = DefaultPageSize
+	case limit > MaxPageSize:
+		limit = MaxPageSize
+	}
+	// Se pide uno de más: si llega, hay página siguiente, sin un COUNT aparte.
+	workflows, err := s.deps.Store.List(ctx, actor.WorkspaceID, in.After, limit+1)
+	if err != nil {
+		return WorkflowPage{}, err
+	}
+	page := WorkflowPage{Workflows: workflows}
+	if len(workflows) > limit {
+		page.Workflows = workflows[:limit]
+		last := page.Workflows[limit-1]
+		page.Next = &WorkflowCursor{UpdatedAt: last.UpdatedAt(), ID: last.ID()}
+	}
+	return page, nil
 }
 
 // authorize verifica membresía y permiso antes de tocar datos: así un no

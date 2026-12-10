@@ -18,7 +18,10 @@ import (
 	"github.com/Juampi095/Orkestria/backend/internal/adapters/postgres"
 	"github.com/Juampi095/Orkestria/backend/internal/adapters/security"
 	"github.com/Juampi095/Orkestria/backend/internal/application/auth"
+	"github.com/Juampi095/Orkestria/backend/internal/application/authoring"
+	"github.com/Juampi095/Orkestria/backend/internal/domain/workflow"
 	"github.com/Juampi095/Orkestria/backend/internal/platform/config"
+	"github.com/Juampi095/Orkestria/backend/internal/platform/ids"
 )
 
 // dbConnectTimeout acota la espera inicial a PostgreSQL para fallar rápido y con un error claro.
@@ -93,10 +96,18 @@ func newRouter(logger *slog.Logger, cfg config.Config, pool *pgxpool.Pool) (http
 	if err != nil {
 		return nil, fmt.Errorf("auth service: %w", err)
 	}
+	workflows := authoring.NewService(authoring.Dependencies{
+		Store:   postgres.NewWorkflowRepository(pool),
+		Members: postgres.NewMembershipRepository(pool),
+		Limits:  workflow.DefaultLimits(),
+		NewID:   ids.NewUUID,
+		Now:     authoring.SystemNow,
+	})
 	return httpapi.NewRouter(logger, httpapi.Dependencies{
-		DB:     pool,
-		Auth:   authService,
-		Tokens: tokens,
-		Now:    time.Now,
+		DB:        pool,
+		Auth:      authService,
+		Tokens:    tokens,
+		Workflows: workflows,
+		Now:       time.Now,
 	}), nil
 }

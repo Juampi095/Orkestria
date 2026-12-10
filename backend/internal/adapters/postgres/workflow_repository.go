@@ -11,6 +11,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/Juampi095/Orkestria/backend/internal/application/authoring"
 	"github.com/Juampi095/Orkestria/backend/internal/domain/workflow"
 )
 
@@ -60,13 +61,32 @@ func (r *WorkflowRepository) Get(ctx context.Context, workspaceID, workflowID st
 	return getWorkflow(ctx, r.pool, workspaceID, workflowID, false)
 }
 
-// List devuelve los workflows del workspace, los editados más recientemente primero.
-func (r *WorkflowRepository) List(ctx context.Context, workspaceID string) ([]*workflow.Workflow, error) {
-	rows, err := r.pool.Query(ctx, `
-		SELECT `+workflowColumns+` FROM workflows
-		WHERE workspace_id = $1
-		ORDER BY updated_at DESC, id`,
-		workspaceID)
+// List devuelve hasta limit workflows del workspace, los editados más
+// recientemente primero, empezando después de after (paginación keyset).
+//
+// La comparación de filas (updated_at, id) < (...) usa el índice
+// workflows_workspace_recent_idx y, a diferencia de OFFSET, cuesta lo mismo
+// en la página 1 que en la 100. Son dos consultas y no una con un predicado
+// opcional ($2 IS NULL OR ...): con un plan genérico ese OR impide usar la
+// comparación como condición del índice. El id del cursor tiene que ser un
+// UUID (lo valida la capa HTTP); si no, la consulta falla.
+func (r *WorkflowRepository) List(ctx context.Context, workspaceID string, after *authoring.WorkflowCursor, limit int) ([]*workflow.Workflow, error) {
+	const orderAndLimit = ` ORDER BY updated_at DESC, id DESC LIMIT `
+	var (
+		rows pgx.Rows
+		err  error
+	)
+	if after == nil {
+		rows, err = r.pool.Query(ctx, `
+			SELECT `+workflowColumns+` FROM workflows
+			WHERE workspace_id = $1`+orderAndLimit+`$2`,
+			workspaceID, limit)
+	} else {
+		rows, err = r.pool.Query(ctx, `
+			SELECT `+workflowColumns+` FROM workflows
+			WHERE workspace_id = $1 AND (updated_at, id) < ($2, $3)`+orderAndLimit+`$4`,
+			workspaceID, after.UpdatedAt, after.ID, limit)
+	}
 	if err != nil {
 		return nil, fmt.Errorf("list workflows: %w", err)
 	}
