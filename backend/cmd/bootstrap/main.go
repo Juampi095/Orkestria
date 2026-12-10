@@ -73,7 +73,7 @@ func run(ctx context.Context, logger *slog.Logger, args []string, usageOut io.Wr
 		return errors.New("usage: bootstrap -email <email> -workspace <name> (password from stdin)")
 	}
 
-	cfg, err := config.Load(os.Getenv)
+	cfg, err := config.LoadBase(os.Getenv)
 	if err != nil {
 		return fmt.Errorf("load config: %w", err)
 	}

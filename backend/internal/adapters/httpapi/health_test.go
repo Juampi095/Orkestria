@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
+	"time"
 )
 
 // fakePinger simula la base de datos para testear readiness sin PostgreSQL.
@@ -37,7 +38,7 @@ func TestHealthEndpoints(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			rec := httptest.NewRecorder()
-			NewRouter(discardLogger(), tt.db).ServeHTTP(rec, httptest.NewRequest(tt.method, tt.path, nil))
+			NewRouter(discardLogger(), Dependencies{DB: tt.db, Now: time.Now}).ServeHTTP(rec, httptest.NewRequest(tt.method, tt.path, nil))
 
 			if rec.Code != tt.wantStatus {
 				t.Fatalf("status = %d, want %d", rec.Code, tt.wantStatus)
@@ -62,7 +63,7 @@ func TestHealthEndpoints(t *testing.T) {
 func TestReadyzDoesNotLeakErrorDetails(t *testing.T) {
 	rec := httptest.NewRecorder()
 	db := fakePinger{err: errors.New("dial tcp 10.0.0.5:5432: connection refused")}
-	NewRouter(discardLogger(), db).ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/readyz", nil))
+	NewRouter(discardLogger(), Dependencies{DB: db, Now: time.Now}).ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/readyz", nil))
 
 	if got := rec.Body.String(); got != "{\"status\":\"not_ready\"}\n" {
 		t.Fatalf("unexpected body %q", got)

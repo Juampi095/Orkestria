@@ -8,10 +8,11 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestRouterSetsRequestID(t *testing.T) {
-	router := NewRouter(discardLogger(), fakePinger{})
+	router := NewRouter(discardLogger(), Dependencies{DB: fakePinger{}, Now: time.Now})
 	first, second := httptest.NewRecorder(), httptest.NewRecorder()
 	req := httptest.NewRequest(http.MethodGet, "/healthz", nil)
 	req.Header.Set(requestIDHeader, "client-chosen")
@@ -35,7 +36,7 @@ func TestAccessLogOmitsSensitiveData(t *testing.T) {
 	req.Header.Set("Authorization", "Bearer secret-token")
 
 	rec := httptest.NewRecorder()
-	NewRouter(logger, fakePinger{}).ServeHTTP(rec, req)
+	NewRouter(logger, Dependencies{DB: fakePinger{}, Now: time.Now}).ServeHTTP(rec, req)
 
 	var entry map[string]any
 	if err := json.Unmarshal(logs.Bytes(), &entry); err != nil {

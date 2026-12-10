@@ -58,7 +58,7 @@ func run(ctx context.Context, logger *slog.Logger, level *slog.LevelVar, args []
 		return fmt.Errorf("unknown command %q; %s", args[0], usage)
 	}
 
-	cfg, err := config.Load(os.Getenv)
+	cfg, err := config.LoadBase(os.Getenv)
 	if err != nil {
 		return fmt.Errorf("load config: %w", err)
 	}

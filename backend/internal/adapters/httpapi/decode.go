@@ -40,11 +40,8 @@ func decodeError(err error, maxBytes int64) error {
 	)
 	switch {
 	case errors.As(err, &tooLarge):
-		return &requestError{
-			status:  http.StatusRequestEntityTooLarge,
-			code:    codeBodyTooLarge,
-			message: fmt.Sprintf("request body must not exceed %d bytes", maxBytes),
-		}
+		return errorf(http.StatusRequestEntityTooLarge, codeBodyTooLarge,
+			fmt.Sprintf("request body must not exceed %d bytes", maxBytes))
 	case errors.Is(err, io.EOF):
 		return invalidJSON("request body is required")
 	case errors.As(err, &syntaxErr):
@@ -67,5 +64,5 @@ func decodeError(err error, maxBytes int64) error {
 }
 
 func invalidJSON(message string) error {
-	return &requestError{status: http.StatusBadRequest, code: codeInvalidJSON, message: message}
+	return errorf(http.StatusBadRequest, codeInvalidJSON, message)
 }

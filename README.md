@@ -112,6 +112,7 @@ The public demo will use fictional data, fixed sample workflows, controlled endp
 
 ```bash
 cp .env.example .env        # local development values; .env is git-ignored
+# set JWT_SIGNING_KEY in .env, e.g. with the output of: openssl rand -base64 48
 make up                     # builds the backend image, starts PostgreSQL, applies migrations, starts the API
 curl http://localhost:8080/healthz   # {"status":"ok"}    — process is alive
 curl http://localhost:8080/readyz    # {"status":"ready"} — PostgreSQL is reachable
@@ -179,6 +180,9 @@ Schema changes are versioned SQL files in `backend/internal/adapters/postgres/mi
 | `HTTP_ADDR` | `:8080` | API listen address |
 | `LOG_LEVEL` | `info` | `debug`, `info`, `warn` or `error` (JSON logs) |
 | `SHUTDOWN_TIMEOUT` | `10s` | Grace period for in-flight requests on shutdown |
+| `JWT_SIGNING_KEY` | — (required by the API) | HMAC key that signs access tokens; at least 32 random bytes. Never logged. Not needed by `migrate` or `bootstrap` |
+| `AUTH_TOKEN_TTL` | `30m` | Lifetime of each access token |
+| `AUTH_MAX_SESSION` | `8h` | Maximum time since login; after it, renewing fails and the user must log in again |
 | `POSTGRES_PASSWORD` | — (required) | Local Compose database password. Compose refuses to start without it; set it in `.env` |
 | `POSTGRES_USER` / `POSTGRES_DB` | `orkestria` | Local Compose database user and name |
 | `POSTGRES_PORT` / `API_PORT` | `5432` / `8080` | Host ports published by Compose (bound to `127.0.0.1`) |
