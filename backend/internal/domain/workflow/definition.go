@@ -233,17 +233,43 @@ func isJSONObject(raw json.RawMessage) bool {
 }
 
 // decodeStrict decodifica un único valor JSON rechazando campos desconocidos y
-// datos sobrantes después del valor.
+// datos sobrantes después del valor. Sus errores llegan al usuario dentro de
+// un Problem, así que se traducen: los de encoding/json nombran tipos de Go
+// internos (por ejemplo "Go struct field httpConfig.timeout_ms of type int").
 func decodeStrict(data []byte, v any) error {
 	dec := json.NewDecoder(bytes.NewReader(data))
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(v); err != nil {
-		return err
+		return describeDecodeError(err)
 	}
 	if err := dec.Decode(&struct{}{}); !errors.Is(err, io.EOF) {
 		return errors.New("unexpected data after JSON value")
 	}
 	return nil
+}
+
+// describeDecodeError conserva lo útil para corregir el JSON (posición, campo,
+// tipo JSON recibido) y descarta los nombres de tipos de Go.
+func describeDecodeError(err error) error {
+	var (
+		syntaxErr *json.SyntaxError
+		typeErr   *json.UnmarshalTypeError
+	)
+	switch {
+	case errors.As(err, &syntaxErr):
+		return fmt.Errorf("malformed JSON at byte %d", syntaxErr.Offset)
+	case errors.Is(err, io.EOF), errors.Is(err, io.ErrUnexpectedEOF):
+		return errors.New("unexpected end of JSON")
+	case errors.As(err, &typeErr) && typeErr.Field == "":
+		return fmt.Errorf("expected a JSON object, got %s", typeErr.Value)
+	case errors.As(err, &typeErr):
+		return fmt.Errorf("field %q has the wrong type (got %s)", typeErr.Field, typeErr.Value)
+	case strings.HasPrefix(err.Error(), "json: unknown field "):
+		// encoding/json no exporta un tipo para este error; el prefijo es estable.
+		return errors.New(strings.TrimPrefix(err.Error(), "json: "))
+	default:
+		return errors.New("malformed JSON")
+	}
 }
 
 func nodePath(i int) string { return fmt.Sprintf("/nodes/%d", i) }
