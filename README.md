@@ -52,9 +52,12 @@ orkestria/
 ├── backend/                          # Go API
 │   ├── cmd/api/                      # API entry point and wiring
 │   ├── cmd/migrate/                  # Schema migration command (up, down, status)
+│   ├── cmd/bootstrap/                # Creates an owner account with its workspace
 │   ├── internal/domain/workflow/     # Workflow lifecycle, versions, graph validation
-│   ├── internal/domain/identity/     # Workspace roles and permissions
+│   ├── internal/domain/identity/     # Users, workspaces, roles and permissions
 │   ├── internal/application/authoring/ # Workflow authoring use cases and authorization
+│   ├── internal/application/auth/    # Login, token renewal, current user, owner bootstrap
+│   ├── internal/adapters/security/   # Argon2id password hashing and JWT signing
 │   ├── internal/platform/ids/        # UUID generation
 │   ├── internal/platform/config/     # Environment configuration
 │   ├── internal/adapters/httpapi/    # HTTP router, health checks, server lifecycle
@@ -140,6 +143,25 @@ make backend-run
 | `make backend-test-integration` | Go tests including PostgreSQL integration, using `DATABASE_URL` from `.env` |
 | `make frontend-test` | Frontend tests with Vitest |
 | `make db-migrate` / `make db-rollback` / `make db-status` | Apply pending migrations / roll back the last one / list their state (uses `DATABASE_URL`) |
+| `make db-bootstrap EMAIL=... WORKSPACE=...` | Create an owner account with its workspace; prompts for the password (uses `DATABASE_URL`) |
+
+### Creating an account
+
+There is no public sign-up in the MVP. The `bootstrap` command creates a user, a new workspace and the owner membership in a single transaction. It never modifies an existing account: if the email is already registered it fails and changes nothing.
+
+The password is read from standard input, never from a flag (flags end up in shell history and the process list). In a terminal it is asked twice without echo; when piped, the first line is used. It must be 12 to 128 characters.
+
+```bash
+# Local Go toolchain, against DATABASE_URL from .env
+make db-bootstrap EMAIL=ana@example.com WORKSPACE="Acme"
+
+# Inside Docker, with the Compose stack
+docker compose run --rm --entrypoint /bootstrap api -email ana@example.com -workspace "Acme"
+```
+
+On success it logs the new `user_id` and `workspace_id`.
+
+**Git Bash on Windows:** it rewrites arguments that start with `/` into Windows paths, so `--entrypoint /bootstrap` breaks. Prefix the Docker command with `MSYS_NO_PATHCONV=1`. Depending on its configuration, Git Bash's own window (mintty) may not be detected as a terminal: if the password is not asked twice, it is being read as a visible line. Use Windows Terminal or the VS Code terminal to type it hidden.
 
 ### Database migrations
 

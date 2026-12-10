@@ -27,12 +27,15 @@ Backend — monolito modular con límites hexagonales. Layout actual y direcció
 
 - `cmd/api` — entrypoint y wiring (config → logger → DB → HTTP).
 - `cmd/migrate` — aplica/revierte migraciones (`up`, `down`, `status`); corre como paso separado, nunca dentro del API.
+- `cmd/bootstrap` — crea una cuenta owner con su workspace (no hay registro público en el MVP); la contraseña solo por stdin.
 - `internal/platform/config` — configuración por variables de entorno.
 - `internal/adapters/httpapi` — router, handlers, ciclo de vida del servidor.
 - `internal/adapters/postgres` — persistencia y migraciones SQL embebidas (goose, `migrations/NNNNN_*.sql` con Up y Down).
 - `internal/platform/ids` — generación de UUID v4 (stdlib).
 - `internal/domain/workflow` — agregado Workflow (ciclo de vida), versiones inmutables, registry de nodos y validación del grafo. Sin dependencias fuera de la stdlib.
-- `internal/domain/identity` — roles de workspace y sus permisos.
+- `internal/domain/identity` — usuarios, workspaces, roles y sus permisos; validación de email, contraseña y nombre de workspace.
+- `internal/application/auth` — login, renovación del token, usuario actual y bootstrap de la cuenta owner. Define sus puertos (`UserStore`, `OwnerStore`, `PasswordHasher`, `TokenIssuer`).
+- `internal/adapters/security` — Argon2id (hash de contraseñas) y firma/verificación de JWT HS256.
 - `internal/application/authoring` — casos de uso de autoría (crear, versionar, publicar, pausar, reanudar, archivar, consultar) con autorización por rol. Define sus puertos (`WorkflowStore`, `MembershipReader`); los repositorios de `postgres` los implementan. Todavía sin wiring en `cmd/api` (llega con M1.5, ADR-011).
 - El dominio **no importa** HTTP, PostgreSQL, SDKs ni providers; la aplicación no importa adaptadores.
 

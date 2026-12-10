@@ -78,3 +78,55 @@ func TestUserRepository(t *testing.T) {
 		}
 	})
 }
+
+func TestUserRepositoryCreateOwner(t *testing.T) {
+	pool := migratedTestDatabase(t)
+	users := NewUserRepository(pool)
+	ctx := context.Background()
+	ana := identity.User{ID: "00000000-0000-0000-0000-0000000000b1", Email: "ana@example.com", PasswordHash: "h"}
+	acme := identity.Workspace{ID: "00000000-0000-0000-0000-0000000000c1", Name: "Acme"}
+
+	if err := users.CreateOwner(ctx, ana, acme); err != nil {
+		t.Fatalf("CreateOwner: %v", err)
+	}
+
+	t.Run("user can be read back as owner", func(t *testing.T) {
+		got, err := users.UserByEmail(ctx, ana.Email)
+		if err != nil || got != ana {
+			t.Errorf("UserByEmail = %+v, %v; want %+v", got, err, ana)
+		}
+		memberships, err := users.Memberships(ctx, ana.ID)
+		want := []identity.Membership{{WorkspaceID: acme.ID, WorkspaceName: acme.Name, Role: identity.RoleOwner}}
+		if err != nil || !slices.Equal(memberships, want) {
+			t.Errorf("Memberships = %+v, %v; want %+v", memberships, err, want)
+		}
+	})
+
+	t.Run("duplicate email creates nothing", func(t *testing.T) {
+		dup := identity.User{ID: "00000000-0000-0000-0000-0000000000b2", Email: ana.Email, PasswordHash: "other"}
+		globex := identity.Workspace{ID: "00000000-0000-0000-0000-0000000000c2", Name: "Globex"}
+		if err := users.CreateOwner(ctx, dup, globex); !errors.Is(err, identity.ErrEmailTaken) {
+			t.Fatalf("error = %v, want ErrEmailTaken", err)
+		}
+		var workspaces int
+		if err := pool.QueryRow(ctx, `SELECT count(*) FROM workspaces`).Scan(&workspaces); err != nil {
+			t.Fatal(err)
+		}
+		if workspaces != 1 {
+			t.Errorf("workspaces = %d, want 1", workspaces)
+		}
+	})
+
+	t.Run("failure after the user insert rolls it back", func(t *testing.T) {
+		// El workspace reusa el ID de Acme: falla el segundo INSERT, y el
+		// usuario insertado antes en la misma transacción no debe quedar.
+		bob := identity.User{ID: "00000000-0000-0000-0000-0000000000b3", Email: "bob@example.com", PasswordHash: "h"}
+		err := users.CreateOwner(ctx, bob, identity.Workspace{ID: acme.ID, Name: "Clash"})
+		if err == nil || errors.Is(err, identity.ErrEmailTaken) {
+			t.Fatalf("error = %v, want a workspace insert failure", err)
+		}
+		if _, err := users.UserByEmail(ctx, bob.Email); !errors.Is(err, identity.ErrUserNotFound) {
+			t.Errorf("bob still exists after rollback: %v", err)
+		}
+	})
+}

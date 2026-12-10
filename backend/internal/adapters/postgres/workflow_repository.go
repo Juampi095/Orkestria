@@ -289,9 +289,18 @@ func versionOrNotFound(v *workflow.Version, err error) (*workflow.Version, error
 	return v, nil
 }
 
-// sqlStateInvalidTextRepresentation es el error de PostgreSQL al convertir un
-// texto mal formado, por ejemplo un ID que no es UUID.
-const sqlStateInvalidTextRepresentation = "22P02"
+// Códigos SQLSTATE de PostgreSQL que traduce este paquete.
+const (
+	// Al convertir un texto mal formado, por ejemplo un ID que no es UUID.
+	sqlStateInvalidTextRepresentation = "22P02"
+	sqlStateUniqueViolation           = "23505"
+)
+
+// isUniqueViolation indica si err viola la restricción única constraint.
+func isUniqueViolation(err error, constraint string) bool {
+	var pgErr *pgconn.PgError
+	return errors.As(err, &pgErr) && pgErr.Code == sqlStateUniqueViolation && pgErr.ConstraintName == constraint
+}
 
 // isNotFound trata igual "no hay fila" y "el ID ni siquiera es un UUID": un ID
 // mal formado no puede existir, y no debe terminar como error interno. En

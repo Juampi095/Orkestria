@@ -42,6 +42,33 @@ func (r *UserRepository) getUser(ctx context.Context, query, arg string) (identi
 	return u, nil
 }
 
+// CreateOwner crea el usuario (habilitado), el workspace y la membresía owner
+// en una sola transacción: si algo falla no queda un usuario sin workspace.
+func (r *UserRepository) CreateOwner(ctx context.Context, user identity.User, workspace identity.Workspace) error {
+	err := pgx.BeginFunc(ctx, r.pool, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `INSERT INTO users (id, email, password_hash) VALUES ($1, $2, $3)`,
+			user.ID, user.Email, user.PasswordHash); err != nil {
+			if isUniqueViolation(err, "users_email_key") {
+				return identity.ErrEmailTaken
+			}
+			return fmt.Errorf("insert user: %w", err)
+		}
+		if _, err := tx.Exec(ctx, `INSERT INTO workspaces (id, name) VALUES ($1, $2)`,
+			workspace.ID, workspace.Name); err != nil {
+			return fmt.Errorf("insert workspace: %w", err)
+		}
+		if _, err := tx.Exec(ctx, `INSERT INTO workspace_members (workspace_id, user_id, role) VALUES ($1, $2, $3)`,
+			workspace.ID, user.ID, identity.RoleOwner); err != nil {
+			return fmt.Errorf("insert membership: %w", err)
+		}
+		return nil
+	})
+	if err != nil {
+		return fmt.Errorf("create owner: %w", err)
+	}
+	return nil
+}
+
 // Memberships lista los workspaces del usuario, ordenados por nombre para
 // que el selector del frontend sea estable.
 func (r *UserRepository) Memberships(ctx context.Context, userID string) ([]identity.Membership, error) {

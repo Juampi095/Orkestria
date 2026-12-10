@@ -99,10 +99,10 @@ const (
 
 const definitionJSON = `'{"schema_version": "1.0", "nodes": [], "edges": []}'`
 
-// Códigos SQLSTATE de PostgreSQL que esperan los tests.
+// Códigos SQLSTATE de PostgreSQL que esperan los tests (además de los de
+// producción, como sqlStateUniqueViolation).
 const (
 	sqlStateCheckViolation      = "23514"
-	sqlStateUniqueViolation     = "23505"
 	sqlStateForeignKeyViolation = "23503"
 	sqlStateRestrictViolation   = "23001" // ON DELETE RESTRICT
 )

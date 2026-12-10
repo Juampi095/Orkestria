@@ -12,4 +12,5 @@ var (
 	_ authoring.WorkflowStore    = (*WorkflowRepository)(nil)
 	_ authoring.MembershipReader = (*MembershipRepository)(nil)
 	_ auth.UserStore             = (*UserRepository)(nil)
+	_ auth.OwnerStore            = (*UserRepository)(nil)
 )

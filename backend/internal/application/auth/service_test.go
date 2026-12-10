@@ -23,9 +23,10 @@ const (
 type fakeHasher struct {
 	verified  []string
 	verifyErr error
+	hashErr   error
 }
 
-func (h *fakeHasher) Hash(p string) (string, error) { return "hash:" + p, nil }
+func (h *fakeHasher) Hash(p string) (string, error) { return "hash:" + p, h.hashErr }
 
 func (h *fakeHasher) Verify(p, encoded string) (bool, error) {
 	h.verified = append(h.verified, encoded)
