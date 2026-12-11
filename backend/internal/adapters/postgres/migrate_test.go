@@ -8,6 +8,8 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/pressly/goose/v3"
+
+	"github.com/Juampi095/Orkestria/backend/internal/adapters/postgres/postgrestest"
 )
 
 var schemaTables = []string{"users", "workspaces", "workspace_members", "workflows", "workflow_versions"}
@@ -15,7 +17,7 @@ var schemaTables = []string{"users", "workspaces", "workspace_members", "workflo
 // migratedTestDatabase devuelve una base temporal con todas las migraciones aplicadas.
 func migratedTestDatabase(t *testing.T) *pgxpool.Pool {
 	t.Helper()
-	pool := newTestDatabase(t)
+	pool := postgrestest.NewDatabase(t)
 	migrator, err := NewMigrator(pool, discardLogger())
 	if err != nil {
 		t.Fatalf("new migrator: %v", err)
@@ -46,7 +48,7 @@ func tableExists(t *testing.T, pool *pgxpool.Pool, table string) bool {
 // TestMigrationsUpDownUp verifica que cada migración aplica y se revierte
 // limpio, y que se puede volver a aplicar después de revertir.
 func TestMigrationsUpDownUp(t *testing.T) {
-	pool := newTestDatabase(t)
+	pool := postgrestest.NewDatabase(t)
 	ctx := context.Background()
 	migrator, err := NewMigrator(pool, discardLogger())
 	if err != nil {
