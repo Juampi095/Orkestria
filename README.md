@@ -41,6 +41,8 @@ orkestria/
 ├── CLAUDE.md                         # Permanent project instructions for AI-assisted work
 ├── README.md
 ├── docs/
+│   ├── api/
+│   │   └── openapi.yaml              # REST API contract, checked against the router by a test
 │   ├── product/
 │   │   └── product-brief.md
 │   ├── architecture/
@@ -52,12 +54,15 @@ orkestria/
 ├── backend/                          # Go API
 │   ├── cmd/api/                      # API entry point and wiring
 │   ├── cmd/migrate/                  # Schema migration command (up, down, status)
+│   ├── cmd/bootstrap/                # Creates an owner account with its workspace
 │   ├── internal/domain/workflow/     # Workflow lifecycle, versions, graph validation
-│   ├── internal/domain/identity/     # Workspace roles and permissions
+│   ├── internal/domain/identity/     # Users, workspaces, roles and permissions
 │   ├── internal/application/authoring/ # Workflow authoring use cases and authorization
+│   ├── internal/application/auth/    # Login, token renewal, current user, owner bootstrap
+│   ├── internal/adapters/security/   # Argon2id password hashing and JWT signing
 │   ├── internal/platform/ids/        # UUID generation
 │   ├── internal/platform/config/     # Environment configuration
-│   ├── internal/adapters/httpapi/    # HTTP router, health checks, server lifecycle
+│   ├── internal/adapters/httpapi/    # HTTP router, handlers, middleware, server lifecycle
 │   ├── internal/adapters/postgres/   # PostgreSQL connection, migrations and repositories
 │   └── Dockerfile
 ├── frontend/                         # React + Vite + TypeScript app
@@ -76,6 +81,8 @@ The Backend and Frontend are separate applications inside one monorepo. Their co
 
 - [Product Brief](docs/product/product-brief.md): product vision, target users, value proposition, MVP scope, user journey, and success criteria.
 - [Architecture Specification](docs/architecture/architecture-spec.md): architecture decisions, domain model, workflow graph rules, node contracts, execution semantics, persistence, APIs, security, MCP, and implementation milestones.
+- [Architecture Decision Records](docs/architecture/decisions/): decisions taken during implementation that extend or clarify the spec.
+- [OpenAPI contract](docs/api/openapi.yaml): the implemented REST API.
 - [Backend Prompt](docs/prompts/backend-prompt.md): individual workflow for backend engineering tasks.
 - [Frontend Prompt](docs/prompts/frontend-prompt.md): individual workflow for frontend engineering tasks.
 - [Pull Request Template](.github/PULL_REQUEST_TEMPLATE.md): problem, solution, validation, and risk summary for each PR.
@@ -95,7 +102,7 @@ The public demo will use fictional data, fixed sample workflows, controlled endp
 
 ## Local development
 
-> Milestone 0 (repository foundation) provides the runnable skeleton only: an API process with health checks connected to PostgreSQL, and an empty frontend shell. No workflow functionality is implemented yet.
+> The backend exposes authentication and workflow authoring (create, version, publish, pause, resume, archive) over HTTP. Execution, the visual editor, AI and MCP come in later milestones; the frontend is still an empty shell.
 
 ### Prerequisites
 
@@ -109,6 +116,7 @@ The public demo will use fictional data, fixed sample workflows, controlled endp
 
 ```bash
 cp .env.example .env        # local development values; .env is git-ignored
+# set JWT_SIGNING_KEY in .env, e.g. with the output of: openssl rand -base64 48
 make up                     # builds the backend image, starts PostgreSQL, applies migrations, starts the API
 curl http://localhost:8080/healthz   # {"status":"ok"}    — process is alive
 curl http://localhost:8080/readyz    # {"status":"ready"} — PostgreSQL is reachable
@@ -140,6 +148,54 @@ make backend-run
 | `make backend-test-integration` | Go tests including PostgreSQL integration, using `DATABASE_URL` from `.env` |
 | `make frontend-test` | Frontend tests with Vitest |
 | `make db-migrate` / `make db-rollback` / `make db-status` | Apply pending migrations / roll back the last one / list their state (uses `DATABASE_URL`) |
+| `make db-bootstrap EMAIL=... WORKSPACE=...` | Create an owner account with its workspace; prompts for the password (uses `DATABASE_URL`) |
+
+### Creating an account
+
+There is no public sign-up in the MVP. The `bootstrap` command creates a user, a new workspace and the owner membership in a single transaction. It never modifies an existing account: if the email is already registered it fails and changes nothing.
+
+The password is read from standard input, never from a flag (flags end up in shell history and the process list). In a terminal it is asked twice without echo; when piped, the first line is used. It must be 12 to 128 characters.
+
+```bash
+# Local Go toolchain, against DATABASE_URL from .env
+make db-bootstrap EMAIL=ana@example.com WORKSPACE="Acme"
+
+# Inside Docker, with the Compose stack
+docker compose run --rm --entrypoint /bootstrap api -email ana@example.com -workspace "Acme"
+```
+
+On success it logs the new `user_id` and `workspace_id`.
+
+**Git Bash on Windows:** it rewrites arguments that start with `/` into Windows paths, so `--entrypoint /bootstrap` breaks. Prefix the Docker command with `MSYS_NO_PATHCONV=1`. Depending on its configuration, Git Bash's own window (mintty) may not be detected as a terminal: if the password is not asked twice, it is being read as a visible line. Use Windows Terminal or the VS Code terminal to type it hidden.
+
+### Using the API
+
+The contract is [docs/api/openapi.yaml](docs/api/openapi.yaml), and [ADR-013](docs/architecture/decisions/ADR-013-access-tokens-workspace-selection-and-api-conventions.md) explains its conventions. A typical session, after `make up` and creating an account:
+
+```bash
+API=http://localhost:8080/api/v1
+
+# 1. Log in: returns a 30-minute token (renew it with POST /auth/token/renew, up to 8 hours)
+TOKEN=$(curl -s -X POST $API/auth/login \
+  -d '{"email":"ana@example.com","password":"<your password>"}' | jq -r .access_token)
+
+# 2. Find your workspace id
+curl -s $API/auth/me -H "Authorization: Bearer $TOKEN"
+WS=<workspace id from /auth/me>
+
+# 3. Workspace-scoped calls send X-Workspace-ID
+curl -s -X POST $API/workflows -H "Authorization: Bearer $TOKEN" -H "X-Workspace-ID: $WS" -d '{
+  "name": "Lead routing",
+  "definition": {"schema_version": "1.0",
+    "nodes": [{"id": "trigger_01", "type": "trigger.manual"}], "edges": []}}'
+
+curl -s "$API/workflows?limit=20" -H "Authorization: Bearer $TOKEN" -H "X-Workspace-ID: $WS"
+```
+
+- Saving a version only checks structure; publishing (`POST /workflows/{id}/publish` with `{"version_id": "..."}`) runs the full validation ([ADR-012](docs/architecture/decisions/ADR-012-workflow-validation-levels-and-paused-publish.md)).
+- Errors share one envelope: `{"error": {"code", "message", "request_id", "details"}}`. Branch on `code`; `request_id` matches the `X-Request-ID` header and the server logs.
+- Lists return `{"items": [...], "next_cursor": ...}`. Pass `next_cursor` back as `?cursor=` until it is `null`.
+- Roles: viewers read; editors also create, save, publish, pause and resume; only owners archive.
 
 ### Database migrations
 
@@ -157,6 +213,9 @@ Schema changes are versioned SQL files in `backend/internal/adapters/postgres/mi
 | `HTTP_ADDR` | `:8080` | API listen address |
 | `LOG_LEVEL` | `info` | `debug`, `info`, `warn` or `error` (JSON logs) |
 | `SHUTDOWN_TIMEOUT` | `10s` | Grace period for in-flight requests on shutdown |
+| `JWT_SIGNING_KEY` | — (required by the API) | HMAC key that signs access tokens; at least 32 random bytes. Never logged. Not needed by `migrate` or `bootstrap` |
+| `AUTH_TOKEN_TTL` | `30m` | Lifetime of each access token |
+| `AUTH_MAX_SESSION` | `8h` | Maximum time since login; after it, renewing fails and the user must log in again |
 | `POSTGRES_PASSWORD` | — (required) | Local Compose database password. Compose refuses to start without it; set it in `.env` |
 | `POSTGRES_USER` / `POSTGRES_DB` | `orkestria` | Local Compose database user and name |
 | `POSTGRES_PORT` / `API_PORT` | `5432` / `8080` | Host ports published by Compose (bound to `127.0.0.1`) |
@@ -178,7 +237,7 @@ Schema changes are versioned SQL files in `backend/internal/adapters/postgres/mi
 
 ## Current implementation milestones
 
-See the [Architecture Specification](docs/architecture/architecture-spec.md#15-implementation-order) for the complete milestone plan. Milestone 0 (repository foundation) is complete. Milestone 1 (domain and workflow authoring) is in progress; it has no HTTP endpoints yet (see [ADR-011](docs/architecture/decisions/ADR-011-defer-authentication-from-m1.md)).
+See the [Architecture Specification](docs/architecture/architecture-spec.md#15-implementation-order) for the complete milestone plan. Milestones 0 (repository foundation) and 1 (domain and workflow authoring) are complete. Milestone 1.5 (authentication and the workflow API, see [ADR-011](docs/architecture/decisions/ADR-011-defer-authentication-from-m1.md)) is complete. Next is Milestone 2 (execution engine).
 
 ## License
 

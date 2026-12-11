@@ -41,7 +41,12 @@ services:
   api:
     build: ./backend
     image: orkestria-backend:local
-    environment: *backend-env
+    environment:
+      <<: *backend-env
+      # Solo el API firma tokens; sin valor por defecto, igual que la contraseña de la base.
+      JWT_SIGNING_KEY: ${JWT_SIGNING_KEY:?JWT_SIGNING_KEY must be set in .env (openssl rand -base64 48)}
+      AUTH_TOKEN_TTL: ${AUTH_TOKEN_TTL:-30m}
+      AUTH_MAX_SESSION: ${AUTH_MAX_SESSION:-8h}
     ports:
       - "127.0.0.1:${API_PORT:-8080}:8080"
     depends_on:

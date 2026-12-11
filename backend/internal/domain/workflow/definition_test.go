@@ -35,6 +35,55 @@ func TestParseDefinition(t *testing.T) {
 	}
 }
 
+// TestDecodeErrorsDoNotLeakGoTypes: los mensajes de decodificación llegan al
+// cliente del API, así que no pueden nombrar tipos internos de Go.
+func TestDecodeErrorsDoNotLeakGoTypes(t *testing.T) {
+	tests := []struct {
+		name, raw, want string
+	}{
+		{"wrong type at a field", `{"nodes": "x"}`, `field "nodes" has the wrong type (got string)`},
+		{"wrong type deep inside", `{"nodes": [{"id": "a", "position": {"x": "1"}}]}`, `field "nodes.position.x" has the wrong type (got string)`},
+		{"not an object", `[]`, "expected a JSON object, got array"},
+		{"unknown field", `{"schema_version": "1.0", "nope": 1}`, `unknown field "nope"`},
+		{"truncated", `{"nodes": [`, "unexpected end of JSON"},
+		{"syntax error", `{"nodes": ]}`, "malformed JSON at byte 11"},
+		{"trailing data", `{} {}`, "unexpected data after JSON value"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			_, err := ParseDefinition([]byte(tt.raw))
+			msg := assertSingleProblem(t, err, CodeInvalidJSON)
+			if want := "invalid definition: " + tt.want; msg != want {
+				t.Errorf("message = %q, want %q", msg, want)
+			}
+		})
+	}
+
+	t.Run("node config", func(t *testing.T) {
+		def, err := ParseDefinition([]byte(`{"schema_version": "1.0",
+		  "nodes": [{"id": "t", "type": "trigger.manual"},
+		    {"id": "h", "type": "action.http", "config": {"method": "GET", "url": "https://example.com", "timeout_ms": "5"}}],
+		  "edges": [{"id": "e", "source_node_id": "t", "source_port": "next", "target_node_id": "h"}]}`))
+		if err != nil {
+			t.Fatal(err)
+		}
+		msg := assertSingleProblem(t, def.validateForPublish(DefaultLimits()).err(), CodeInvalidConfig)
+		if want := `invalid config: field "timeout_ms" has the wrong type (got string)`; msg != want {
+			t.Errorf("message = %q, want %q", msg, want)
+		}
+	})
+}
+
+// assertSingleProblem exige un ValidationError con un único problema del código dado y devuelve su mensaje.
+func assertSingleProblem(t *testing.T, err error, code string) string {
+	t.Helper()
+	verr, ok := err.(*ValidationError)
+	if !ok || len(verr.Problems) != 1 || verr.Problems[0].Code != code {
+		t.Fatalf("err = %v, want a single %s problem", err, code)
+	}
+	return verr.Problems[0].Message
+}
+
 func TestValidateStructure(t *testing.T) {
 	tests := []struct {
 		name   string

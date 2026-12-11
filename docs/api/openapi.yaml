@@ -1,0 +1,525 @@
+openapi: 3.1.0
+info:
+  title: Orkestria API
+  version: 0.1.0
+  description: |
+    REST API of Orkestria (spec §8). Written by hand. A Go test
+    (backend/internal/adapters/httpapi/openapi_test.go) checks that every route
+    the server registers is documented here and that nothing documented is missing.
+
+    Conventions (ADR-013):
+    - Authenticated endpoints take `Authorization: Bearer <access_token>`.
+    - Workspace-scoped endpoints take the `X-Workspace-ID` header. Membership and
+      role are checked on every request.
+    - Every response carries `X-Request-ID`. Errors use the `ErrorEnvelope` shape;
+      clients branch on `error.code`, never on `error.message`.
+    - A resource in another workspace answers 404, the same as one that does not exist.
+    - A path that matches no route answers `404 not_found`; a known path with the wrong
+      method answers `405 method_not_allowed` with an `Allow` header. Both use the envelope.
+
+paths:
+  /healthz:
+    get:
+      summary: Liveness. The process is running; dependencies are not checked.
+      operationId: healthz
+      responses:
+        "200":
+          description: Alive.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Status" }
+
+  /readyz:
+    get:
+      summary: Readiness. PostgreSQL is reachable.
+      operationId: readyz
+      responses:
+        "200":
+          description: Ready (`{"status":"ready"}`).
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Status" }
+        "503":
+          description: Not ready (`{"status":"not_ready"}`). No infrastructure details are exposed.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Status" }
+
+  /api/v1/auth/login:
+    post:
+      summary: Exchange email and password for an access token.
+      description: |
+        Rate limited per client IP (10 attempts, 1 more every 12 s). Unknown email,
+        wrong password and disabled account are indistinguishable (`invalid_credentials`).
+        A missing or empty email or password is not reported separately either: it is
+        checked like any other wrong credential and answers `401 invalid_credentials`.
+      operationId: login
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              properties:
+                email: { type: string, format: email }
+                password: { type: string }
+      responses:
+        "200": { $ref: "#/components/responses/Token" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401":
+          description: "`invalid_credentials`."
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ErrorEnvelope" }
+        "413": { $ref: "#/components/responses/BodyTooLarge" }
+        "429":
+          description: "`rate_limited`. `Retry-After` says how many seconds to wait."
+          headers:
+            Retry-After: { schema: { type: integer } }
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ErrorEnvelope" }
+        "503":
+          description: "`server_busy`: too many logins in progress. Retry after `Retry-After` seconds."
+          headers:
+            Retry-After: { schema: { type: integer } }
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ErrorEnvelope" }
+
+  /api/v1/auth/token/renew:
+    post:
+      summary: Exchange a valid token for a fresh one, keeping the original login time.
+      description: Fails with 401 once 8 hours (`AUTH_MAX_SESSION`) have passed since login, or if the user was disabled.
+      operationId: renewToken
+      security: [{ bearerAuth: [] }]
+      responses:
+        "200": { $ref: "#/components/responses/Token" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+
+  /api/v1/auth/me:
+    get:
+      summary: Current user and the workspaces they belong to, with their role.
+      operationId: me
+      security: [{ bearerAuth: [] }]
+      responses:
+        "200":
+          description: The authenticated user.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [user, workspaces]
+                properties:
+                  user:
+                    type: object
+                    required: [id, email]
+                    properties:
+                      id: { type: string, format: uuid }
+                      email: { type: string }
+                  workspaces:
+                    type: array
+                    items:
+                      type: object
+                      required: [id, name, role]
+                      properties:
+                        id: { type: string, format: uuid }
+                        name: { type: string }
+                        role: { $ref: "#/components/schemas/Role" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+
+  /api/v1/workflows:
+    parameters:
+      - $ref: "#/components/parameters/WorkspaceID"
+    post:
+      summary: Create a workflow in DRAFT with its first immutable version. Owner or editor.
+      operationId: createWorkflow
+      security: [{ bearerAuth: [] }]
+      requestBody:
+        required: true
+        description: At most 256 KiB.
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [name, definition]
+              properties:
+                name: { type: string, maxLength: 100, description: Trimmed; required. }
+                description: { type: string, maxLength: 1000 }
+                definition: { $ref: "#/components/schemas/Definition" }
+      responses:
+        "201":
+          description: Created.
+          headers:
+            Location:
+              description: URL of the new workflow.
+              schema: { type: string }
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [workflow, version]
+                properties:
+                  workflow: { $ref: "#/components/schemas/Workflow" }
+                  version: { $ref: "#/components/schemas/Version" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "413": { $ref: "#/components/responses/BodyTooLarge" }
+        "422": { $ref: "#/components/responses/ValidationFailed" }
+    get:
+      summary: List the workspace's workflows, most recently edited first. Any member.
+      operationId: listWorkflows
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - name: limit
+          in: query
+          schema: { type: integer, minimum: 1, maximum: 100, default: 50 }
+          description: Out of range is `400 bad_request`.
+        - name: cursor
+          in: query
+          schema: { type: string }
+          description: The `next_cursor` of the previous page, unchanged. Anything else is `400 invalid_cursor`.
+      responses:
+        "200":
+          description: One page.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items, next_cursor]
+                properties:
+                  items:
+                    type: array
+                    items: { $ref: "#/components/schemas/Workflow" }
+                  next_cursor:
+                    type: [string, "null"]
+                    description: Null on the last page.
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+
+  /api/v1/workflows/{workflowId}:
+    parameters:
+      - $ref: "#/components/parameters/WorkspaceID"
+      - $ref: "#/components/parameters/WorkflowID"
+    get:
+      summary: Workflow metadata with its latest and published versions. Any member.
+      operationId: getWorkflow
+      security: [{ bearerAuth: [] }]
+      responses:
+        "200":
+          description: The workflow.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [workflow, latest_version, published_version]
+                properties:
+                  workflow: { $ref: "#/components/schemas/Workflow" }
+                  latest_version: { $ref: "#/components/schemas/Version" }
+                  published_version:
+                    oneOf:
+                      - $ref: "#/components/schemas/Version"
+                      - type: "null"
+                    description: Null if the workflow was never published.
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+
+  /api/v1/workflows/{workflowId}/versions:
+    parameters:
+      - $ref: "#/components/parameters/WorkspaceID"
+      - $ref: "#/components/parameters/WorkflowID"
+    post:
+      summary: Save a new immutable version. Owner or editor.
+      description: |
+        Only structural validation (ADR-012): a draft that cannot be published yet can
+        still be saved. Rejected with `409 workflow_archived` on an archived workflow.
+      operationId: saveVersion
+      security: [{ bearerAuth: [] }]
+      requestBody:
+        required: true
+        description: At most 256 KiB.
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [definition]
+              properties:
+                definition: { $ref: "#/components/schemas/Definition" }
+      responses:
+        "201":
+          description: Saved.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Version" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "413": { $ref: "#/components/responses/BodyTooLarge" }
+        "422": { $ref: "#/components/responses/ValidationFailed" }
+
+  /api/v1/workflows/{workflowId}/publish:
+    parameters:
+      - $ref: "#/components/parameters/WorkspaceID"
+      - $ref: "#/components/parameters/WorkflowID"
+    post:
+      summary: Publish one of the workflow's versions. Owner or editor.
+      description: |
+        Runs the full validation (ADR-012); `details[].path` points into that version's
+        definition. DRAFT becomes ACTIVE; ACTIVE and PAUSED keep their status (publishing
+        never resumes). Any version may be published, including an older one (rollback).
+      operationId: publishWorkflow
+      security: [{ bearerAuth: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [version_id]
+              properties:
+                version_id: { type: string, format: uuid }
+      responses:
+        "200": { $ref: "#/components/responses/WorkflowUpdated" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "413": { $ref: "#/components/responses/BodyTooLarge" }
+        "422": { $ref: "#/components/responses/ValidationFailed" }
+
+  /api/v1/workflows/{workflowId}/pause:
+    parameters:
+      - $ref: "#/components/parameters/WorkspaceID"
+      - $ref: "#/components/parameters/WorkflowID"
+    post:
+      summary: ACTIVE → PAUSED. Stops accepting new executions. Owner or editor.
+      operationId: pauseWorkflow
+      security: [{ bearerAuth: [] }]
+      responses:
+        "200": { $ref: "#/components/responses/WorkflowUpdated" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
+
+  /api/v1/workflows/{workflowId}/resume:
+    parameters:
+      - $ref: "#/components/parameters/WorkspaceID"
+      - $ref: "#/components/parameters/WorkflowID"
+    post:
+      summary: PAUSED → ACTIVE, with the published version (ADR-012). Owner or editor.
+      operationId: resumeWorkflow
+      security: [{ bearerAuth: [] }]
+      responses:
+        "200": { $ref: "#/components/responses/WorkflowUpdated" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
+
+  /api/v1/workflows/{workflowId}/archive:
+    parameters:
+      - $ref: "#/components/parameters/WorkspaceID"
+      - $ref: "#/components/parameters/WorkflowID"
+    post:
+      summary: Any status except ARCHIVED → ARCHIVED. Irreversible and read-only afterwards. Owner only.
+      operationId: archiveWorkflow
+      security: [{ bearerAuth: [] }]
+      responses:
+        "200": { $ref: "#/components/responses/WorkflowUpdated" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
+
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+      description: 30-minute HS256 token from login or renew (ADR-013).
+
+  parameters:
+    WorkspaceID:
+      name: X-Workspace-ID
+      in: header
+      required: true
+      description: |
+        Workspace of the operation. Missing is `400 missing_workspace`; one the user is
+        not an enabled member of (or a malformed id) is `403 forbidden`.
+      schema: { type: string, format: uuid }
+    WorkflowID:
+      name: workflowId
+      in: path
+      required: true
+      schema: { type: string, format: uuid }
+
+  responses:
+    Token:
+      description: A new access token.
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [access_token, token_type, expires_at]
+            properties:
+              access_token: { type: string }
+              token_type: { type: string, const: Bearer }
+              expires_at: { type: string, format: date-time }
+    WorkflowUpdated:
+      description: The workflow after the change.
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Workflow" }
+    BadRequest:
+      description: "Malformed request: `invalid_json`, `bad_request`, `missing_workspace`, `invalid_cursor`."
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/ErrorEnvelope" }
+    Unauthorized:
+      description: "`unauthenticated` (no bearer token) or `invalid_token` (bad or expired token, session past its limit, or user disabled). Always sent with a `WWW-Authenticate: Bearer` challenge."
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/ErrorEnvelope" }
+    Forbidden:
+      description: "`forbidden`: not an enabled member of the workspace, or the role does not allow the operation."
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/ErrorEnvelope" }
+    NotFound:
+      description: "`workflow_not_found` or `version_not_found`. Also for resources in another workspace."
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/ErrorEnvelope" }
+    Conflict:
+      description: "`invalid_transition` (the current status does not allow it) or `workflow_archived` (saving a version of an archived workflow)."
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/ErrorEnvelope" }
+    BodyTooLarge:
+      description: "`body_too_large`."
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/ErrorEnvelope" }
+    ValidationFailed:
+      description: |
+        `validation_failed`, with one entry in `details` per problem so they can all be
+        fixed at once. Problem codes are listed in backend/internal/domain/workflow/errors.go.
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/ErrorEnvelope" }
+
+  schemas:
+    Status:
+      type: object
+      required: [status]
+      properties:
+        status: { type: string, enum: [ok, ready, not_ready] }
+
+    Role:
+      type: string
+      enum: [owner, editor, viewer]
+
+    ErrorEnvelope:
+      type: object
+      required: [error]
+      properties:
+        error:
+          type: object
+          required: [code, message, request_id]
+          properties:
+            code: { type: string, description: Stable code; part of the contract. }
+            message: { type: string, description: For humans; may change. }
+            request_id: { type: string, description: Same as the X-Request-ID header. }
+            details:
+              type: array
+              items:
+                type: object
+                required: [code, message]
+                properties:
+                  code: { type: string }
+                  path:
+                    type: string
+                    description: JSON Pointer (RFC 6901) into the request body; on publish, into the version's definition. Absent when the problem applies to the whole document.
+                  message: { type: string }
+
+    Workflow:
+      type: object
+      required: [id, workspace_id, name, description, status, published_version_id, created_by, created_at, updated_at]
+      properties:
+        id: { type: string, format: uuid }
+        workspace_id: { type: string, format: uuid }
+        name: { type: string }
+        description: { type: string }
+        status: { type: string, enum: [DRAFT, ACTIVE, PAUSED, ARCHIVED] }
+        published_version_id: { type: [string, "null"], format: uuid }
+        created_by: { type: string, format: uuid }
+        created_at: { type: string, format: date-time }
+        updated_at: { type: string, format: date-time }
+
+    Version:
+      type: object
+      required: [id, workflow_id, version_number, definition, created_by, created_at, published_at]
+      properties:
+        id: { type: string, format: uuid }
+        workflow_id: { type: string, format: uuid }
+        version_number: { type: integer, minimum: 1 }
+        definition: { $ref: "#/components/schemas/Definition" }
+        created_by: { type: string, format: uuid }
+        created_at: { type: string, format: date-time }
+        published_at:
+          type: [string, "null"]
+          format: date-time
+          description: First publish of this version; republishing does not change it.
+
+    Definition:
+      type: object
+      description: |
+        Workflow graph envelope (spec §3.2). Node configs per node type are in spec §4
+        and §17. Unknown fields are rejected.
+      required: [schema_version]
+      properties:
+        schema_version: { type: string, const: "1.0" }
+        nodes:
+          type: array
+          maxItems: 25
+          items:
+            type: object
+            required: [id, type]
+            properties:
+              id: { type: string, pattern: "^[A-Za-z0-9_-]{1,64}$" }
+              type:
+                type: string
+                enum: [trigger.manual, trigger.webhook, action.http, data.transform, logic.condition, ai.classify, ai.extract]
+              config: { type: object, description: Shape depends on the node type. }
+              position:
+                type: object
+                properties:
+                  x: { type: number }
+                  y: { type: number }
+        edges:
+          type: array
+          maxItems: 30
+          items:
+            type: object
+            required: [id, source_node_id, source_port, target_node_id]
+            properties:
+              id: { type: string, pattern: "^[A-Za-z0-9_-]{1,64}$" }
+              source_node_id: { type: string }
+              source_port: { type: string }
+              target_node_id: { type: string }

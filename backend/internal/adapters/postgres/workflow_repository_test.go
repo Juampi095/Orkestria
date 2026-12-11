@@ -12,6 +12,7 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/Juampi095/Orkestria/backend/internal/application/authoring"
 	"github.com/Juampi095/Orkestria/backend/internal/domain/workflow"
 	"github.com/Juampi095/Orkestria/backend/internal/platform/ids"
 )
@@ -172,22 +173,75 @@ func TestWorkflowRepositoryList(t *testing.T) {
 		t.Fatalf("add version: %v", err)
 	}
 
-	list, err := repo.List(ctx, workspaceID)
+	list, err := repo.List(ctx, workspaceID, nil, 10)
 	if err != nil {
 		t.Fatalf("list: %v", err)
 	}
-	var ids []string
-	for _, w := range list {
-		ids = append(ids, w.ID())
-	}
-	if want := []string{older.ID(), newer.ID()}; !slices.Equal(ids, want) {
-		t.Errorf("list order = %v, want %v", ids, want)
+	if got, want := workflowIDs(list), []string{older.ID(), newer.ID()}; !slices.Equal(got, want) {
+		t.Errorf("list order = %v, want %v", got, want)
 	}
 
-	other, err := repo.List(ctx, otherWorkspaceID)
+	other, err := repo.List(ctx, otherWorkspaceID, nil, 10)
 	if err != nil || len(other) != 0 {
 		t.Errorf("other workspace list = %d items, err %v; want empty", len(other), err)
 	}
+}
+
+// TestWorkflowRepositoryListPagination recorre el listado por páginas con
+// varios workflows editados en el mismo instante: el id desempata y ninguna
+// fila se repite ni se pierde entre páginas.
+func TestWorkflowRepositoryListPagination(t *testing.T) {
+	repo, _ := newRepo(t)
+	ctx := context.Background()
+	var tied []string
+	for range 4 {
+		w, _ := createWorkflow(t, repo, "Tied", draftDefinition)
+		tied = append(tied, w.ID())
+	}
+	latest, _ := createWorkflow(t, repo, "Latest", draftDefinition)
+	if _, err := addVersion(ctx, repo, latest.ID(), draftDefinition, repoNow.Add(time.Minute)); err != nil {
+		t.Fatalf("add version: %v", err)
+	}
+	// Orden esperado: el editado después primero; los empatados por id DESC.
+	slices.Sort(tied)
+	slices.Reverse(tied)
+	want := append([]string{latest.ID()}, tied...)
+
+	var got []string
+	var after *authoring.WorkflowCursor
+	for page := 0; ; page++ {
+		if page > len(want) {
+			t.Fatalf("pagination did not terminate: %v", got)
+		}
+		list, err := repo.List(ctx, workspaceID, after, 2)
+		if err != nil {
+			t.Fatalf("page %d: %v", page, err)
+		}
+		if len(list) == 0 {
+			break
+		}
+		got = append(got, workflowIDs(list)...)
+		last := list[len(list)-1]
+		after = &authoring.WorkflowCursor{UpdatedAt: last.UpdatedAt(), ID: last.ID()}
+	}
+	if !slices.Equal(got, want) {
+		t.Errorf("paginated order = %v, want %v", got, want)
+	}
+
+	t.Run("cursor from another workspace does not leak rows", func(t *testing.T) {
+		list, err := repo.List(ctx, otherWorkspaceID, &authoring.WorkflowCursor{UpdatedAt: repoNow.Add(time.Hour), ID: latest.ID()}, 10)
+		if err != nil || len(list) != 0 {
+			t.Errorf("got %d items, err %v; want empty", len(list), err)
+		}
+	})
+}
+
+func workflowIDs(list []*workflow.Workflow) []string {
+	out := make([]string, len(list))
+	for i, w := range list {
+		out[i] = w.ID()
+	}
+	return out
 }
 
 // TestWorkflowRepositoryTenantIsolation: desde otro workspace un workflow

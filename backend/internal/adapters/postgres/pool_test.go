@@ -6,6 +6,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/Juampi095/Orkestria/backend/internal/adapters/postgres/postgrestest"
 )
 
 func TestConnectRejectsInvalidURLWithoutLeakingIt(t *testing.T) {
@@ -33,9 +35,9 @@ func TestConnectFailsWhenDatabaseIsUnreachable(t *testing.T) {
 // Test de integración: corre solo si ORKESTRIA_TEST_DATABASE_URL apunta a un
 // PostgreSQL real (docker compose localmente, service container en CI).
 func TestConnectIntegration(t *testing.T) {
-	url := os.Getenv("ORKESTRIA_TEST_DATABASE_URL")
+	url := os.Getenv(postgrestest.URLEnv)
 	if url == "" {
-		t.Skip("ORKESTRIA_TEST_DATABASE_URL not set; skipping PostgreSQL integration test")
+		t.Skip(postgrestest.URLEnv + " not set; skipping PostgreSQL integration test")
 	}
 
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)

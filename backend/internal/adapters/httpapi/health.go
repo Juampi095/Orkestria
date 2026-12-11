@@ -19,14 +19,6 @@ type Pinger interface {
 	Ping(ctx context.Context) error
 }
 
-// NewRouter registra las rutas del API.
-func NewRouter(logger *slog.Logger, db Pinger) http.Handler {
-	mux := http.NewServeMux()
-	mux.HandleFunc("GET /healthz", handleHealthz)
-	mux.Handle("GET /readyz", handleReadyz(logger, db))
-	return mux
-}
-
 // handleHealthz responde si el proceso está vivo. No consulta dependencias a propósito:
 // si la base se cae, reiniciar el proceso no lo arregla.
 func handleHealthz(w http.ResponseWriter, _ *http.Request) {

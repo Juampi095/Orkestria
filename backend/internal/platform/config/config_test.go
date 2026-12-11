@@ -2,6 +2,7 @@ package config
 
 import (
 	"log/slog"
+	"maps"
 	"strings"
 	"testing"
 	"time"
@@ -12,8 +13,18 @@ func envFrom(vars map[string]string) func(string) string {
 	return func(key string) string { return vars[key] }
 }
 
+// required son las variables mínimas para que Load funcione.
+func required(extra map[string]string) map[string]string {
+	env := map[string]string{
+		"DATABASE_URL":    "postgres://localhost/db",
+		"JWT_SIGNING_KEY": "0123456789abcdef0123456789abcdef",
+	}
+	maps.Copy(env, extra)
+	return env
+}
+
 func TestLoadAppliesDefaults(t *testing.T) {
-	cfg, err := Load(envFrom(map[string]string{"DATABASE_URL": "postgres://localhost/db"}))
+	cfg, err := Load(envFrom(required(nil)))
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -27,15 +38,22 @@ func TestLoadAppliesDefaults(t *testing.T) {
 	if cfg.ShutdownTimeout != 10*time.Second {
 		t.Errorf("ShutdownTimeout = %v, want 10s", cfg.ShutdownTimeout)
 	}
+	if cfg.TokenTTL != 30*time.Minute || cfg.MaxSession != 8*time.Hour {
+		t.Errorf("TokenTTL, MaxSession = %v, %v; want 30m, 8h", cfg.TokenTTL, cfg.MaxSession)
+	}
+	if string(cfg.JWTSigningKey) != "0123456789abcdef0123456789abcdef" {
+		t.Error("JWTSigningKey not loaded")
+	}
 }
 
 func TestLoadReadsOverrides(t *testing.T) {
-	cfg, err := Load(envFrom(map[string]string{
-		"DATABASE_URL":     "postgres://localhost/db",
+	cfg, err := Load(envFrom(required(map[string]string{
 		"HTTP_ADDR":        "127.0.0.1:9000",
 		"LOG_LEVEL":        "DEBUG",
 		"SHUTDOWN_TIMEOUT": "3s",
-	}))
+		"AUTH_TOKEN_TTL":   "15m",
+		"AUTH_MAX_SESSION": "2h",
+	})))
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -49,6 +67,9 @@ func TestLoadReadsOverrides(t *testing.T) {
 	if cfg.ShutdownTimeout != 3*time.Second {
 		t.Errorf("ShutdownTimeout = %v, want 3s", cfg.ShutdownTimeout)
 	}
+	if cfg.TokenTTL != 15*time.Minute || cfg.MaxSession != 2*time.Hour {
+		t.Errorf("TokenTTL, MaxSession = %v, %v; want 15m, 2h", cfg.TokenTTL, cfg.MaxSession)
+	}
 }
 
 func TestLoadRejectsInvalidValues(t *testing.T) {
@@ -57,26 +78,13 @@ func TestLoadRejectsInvalidValues(t *testing.T) {
 		env     map[string]string
 		wantErr string
 	}{
-		{
-			name:    "missing database url",
-			env:     map[string]string{},
-			wantErr: "DATABASE_URL is required",
-		},
-		{
-			name:    "unknown log level",
-			env:     map[string]string{"DATABASE_URL": "x", "LOG_LEVEL": "verbose"},
-			wantErr: "LOG_LEVEL",
-		},
-		{
-			name:    "unparsable shutdown timeout",
-			env:     map[string]string{"DATABASE_URL": "x", "SHUTDOWN_TIMEOUT": "ten"},
-			wantErr: "SHUTDOWN_TIMEOUT",
-		},
-		{
-			name:    "non positive shutdown timeout",
-			env:     map[string]string{"DATABASE_URL": "x", "SHUTDOWN_TIMEOUT": "0s"},
-			wantErr: "must be positive",
-		},
+		{"missing database url", map[string]string{"JWT_SIGNING_KEY": "k"}, "DATABASE_URL is required"},
+		{"missing signing key", map[string]string{"DATABASE_URL": "x"}, "JWT_SIGNING_KEY is required"},
+		{"unknown log level", required(map[string]string{"LOG_LEVEL": "verbose"}), "LOG_LEVEL"},
+		{"unparsable shutdown timeout", required(map[string]string{"SHUTDOWN_TIMEOUT": "ten"}), "SHUTDOWN_TIMEOUT"},
+		{"non positive shutdown timeout", required(map[string]string{"SHUTDOWN_TIMEOUT": "0s"}), "must be positive"},
+		{"unparsable token ttl", required(map[string]string{"AUTH_TOKEN_TTL": "soon"}), "AUTH_TOKEN_TTL"},
+		{"negative max session", required(map[string]string{"AUTH_MAX_SESSION": "-1h"}), "AUTH_MAX_SESSION must be positive"},
 	}
 
 	for _, tt := range tests {
@@ -97,9 +105,22 @@ func TestLoadReportsAllErrorsAtOnce(t *testing.T) {
 	if err == nil {
 		t.Fatal("expected error, got nil")
 	}
-	for _, want := range []string{"DATABASE_URL", "LOG_LEVEL", "SHUTDOWN_TIMEOUT"} {
+	for _, want := range []string{"DATABASE_URL", "JWT_SIGNING_KEY", "LOG_LEVEL", "SHUTDOWN_TIMEOUT"} {
 		if !strings.Contains(err.Error(), want) {
 			t.Errorf("error %q does not mention %s", err, want)
 		}
+	}
+}
+
+func TestLoadBaseDoesNotRequireAPISecrets(t *testing.T) {
+	base, err := LoadBase(envFrom(map[string]string{"DATABASE_URL": "postgres://localhost/db", "LOG_LEVEL": "warn"}))
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if base.DatabaseURL != "postgres://localhost/db" || base.LogLevel != slog.LevelWarn {
+		t.Errorf("base = %+v", base)
+	}
+	if _, err := LoadBase(envFrom(nil)); err == nil || !strings.Contains(err.Error(), "DATABASE_URL") {
+		t.Errorf("error = %v, want missing DATABASE_URL", err)
 	}
 }

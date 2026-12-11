@@ -436,7 +436,7 @@ The implementation must define foreign keys and deletion behavior explicitly. Pu
 MVP does not include public self-service registration, email verification or password reset. A local bootstrap command creates an owner account. A seeded public demo account may be read-only.
 
 - Password hashing: Argon2id using a maintained Go library.
-- API auth: short-lived signed bearer JWT (15–30 minutes); no refresh flow in MVP to reduce scope.
+- API auth: short-lived signed bearer JWT (15–30 minutes); no refresh tokens in MVP to reduce scope. A valid token can be renewed up to an absolute session limit ([ADR-013](decisions/ADR-013-access-tokens-workspace-selection-and-api-conventions.md)).
 - Workspace roles: `owner`, `editor`, `viewer`.
 - Owner: manage members, connections, MCP tokens, workflows and publishing.
 - Editor: create/edit/publish workflows and execute them; cannot manage workspace secrets/tokens.
@@ -444,17 +444,18 @@ MVP does not include public self-service registration, email verification or pas
 - Public demo account: viewer permissions plus narrowly scoped sample-run capability using MockAI and a fixed allowlisted demo workflow; no arbitrary HTTP egress, webhooks or connection management.
 - MCP tokens: random high-entropy token shown once; only SHA-256 hash stored; scopes are `workflows:read`, `executions:read`, `executions:run`; revoke and expiry supported.
 
-Every API and MCP tool checks workspace membership and required scope. The workspace context is derived from authenticated identity, not accepted blindly from request payloads.
+Every API and MCP tool checks workspace membership and required scope. The workspace context is derived from authenticated identity, not accepted blindly from request payloads: the client names the workspace in the `X-Workspace-ID` header and every request checks that the authenticated user is an enabled member with a sufficient role (ADR-013).
 
 ---
 
 ## 8. REST API contract (MVP)
 
-Base path: `/api/v1`.
+Base path: `/api/v1`. The implemented contract is [`docs/api/openapi.yaml`](../api/openapi.yaml), kept in sync with the router by a test. Workspace-scoped endpoints take the `X-Workspace-ID` header; lists are paginated with an opaque cursor (`{items, next_cursor}`, `?limit=` 1–100, default 50). Error envelope and status codes: [ADR-013](decisions/ADR-013-access-tokens-workspace-selection-and-api-conventions.md).
 
 ### Auth
 - `POST /auth/login` — email/password, returns short-lived access token.
-- `GET /auth/me` — current user and workspace role.
+- `POST /auth/token/renew` — exchanges a valid token for a new one, up to 8 hours after login (ADR-013).
+- `GET /auth/me` — current user and the workspaces they belong to, with their role in each.
 
 ### Workflows
 - `POST /workflows` — create workflow and first immutable version.
@@ -463,6 +464,7 @@ Base path: `/api/v1`.
 - `POST /workflows/{workflowId}/versions` — validate and create a new immutable version.
 - `POST /workflows/{workflowId}/publish` — publish a specific version; activate workflow.
 - `POST /workflows/{workflowId}/pause` — stop accepting new executions.
+- `POST /workflows/{workflowId}/resume` — accept executions again with the published version (ADR-012).
 - `POST /workflows/{workflowId}/archive` — archive workflow.
 
 ### Executions
@@ -704,6 +706,7 @@ Implement in small vertical milestones. Do not generate the entire project in on
 - Workflow endpoints from §8, plus `POST /workflows/{workflowId}/resume` ([ADR-012](decisions/ADR-012-workflow-validation-levels-and-paused-publish.md)).
 - Request body limits before decoding definitions.
 - API tests for tenant isolation and authorization.
+- Token renewal, workspace selection, login protection, error envelope and pagination: [ADR-013](decisions/ADR-013-access-tokens-workspace-selection-and-api-conventions.md).
 
 ### Milestone 2 — Execution engine
 - Execution and node execution state machines.
@@ -742,7 +745,7 @@ Each milestone must end with a short summary of changed files, commands run, tes
 
 - Choose a maintained Go router and database library based on project needs; keep choices conventional and documented.
 - Use database migrations with a versioned migration tool.
-- Generate OpenAPI from a maintained source of truth or keep the YAML contract and handlers synchronized by tests.
+- Generate OpenAPI from a maintained source of truth or keep the YAML contract and handlers synchronized by tests. *(Chosen in M1.5: hand-written `docs/api/openapi.yaml`; a test fails when a registered route is undocumented or a documented operation does not exist.)*
 - Pin dependency versions; do not blindly use latest on every build.
 - Pin an official MCP Go SDK release and verify its supported protocol negotiation with Claude Desktop.
 - Confirm the exact currently available Gemini Free Tier model and rate limits immediately before configuring the local provider; do not hard-code assumptions into domain logic.
@@ -764,3 +767,15 @@ Rules the spec left open, decided while implementing Milestone 1 (2026-12-04). T
 - **Condition branches:** each of the `true` and `false` ports has zero or one outgoing edge. A missing edge ends that branch, and the execution succeeds when that branch is selected (§5.4). This resolves the wording "exactly two outgoing edges" in §3.1.
 - **Versions:** `published_at` records the first publish of a version; republishing does not overwrite it.
 - **Lifecycle permissions (2026-12-09):** owners and editors can pause and resume; only owners can archive. Pausing is the emergency brake, so whoever edits a workflow must be able to stop it, and resuming adds no risk beyond what publishing already allows. Archiving is irreversible, so it stays with the owner. Enforced by the authoring use cases, not by the domain validator.
+
+### Milestone 1.5 (2026-12-10)
+
+Decided while implementing the workflow API; the broader conventions are in ADR-013.
+
+- **Request size:** create-workflow and save-version bodies are limited to 256 KiB, the same limit as a webhook body (§5.6). The bodies are measured while reading, before decoding.
+- **Page size:** `?limit=` outside 1–100 is rejected with `400`, not silently adjusted, so a client bug is visible.
+- **Workspace header:** a malformed `X-Workspace-ID` answers `403`, the same as a workspace the user does not belong to. The header is not trusted, so a malformed and a foreign id are the same case.
+- **Disabled users:** a disabled user with an unexpired token gets `403` on workspace-scoped endpoints and `401` on `/auth/me` and `/auth/token/renew`. Disabling an account cuts access immediately, without waiting for the token to expire.
+- **Validation paths:** `details[].path` is a JSON Pointer into the request body. For create and save version, definition problems are under `/definition` (for example `/definition/nodes/0/id`). For publish, paths point into the stored definition of the version being published.
+- **Decode errors:** messages describe the position, field and received JSON type, and never Go type names.
+

@@ -12,59 +12,95 @@ const (
 	defaultHTTPAddr        = ":8080"
 	defaultLogLevel        = slog.LevelInfo
 	defaultShutdownTimeout = 10 * time.Second
+	// Duración de cada token y tope de la sesión desde el login (ADR-013).
+	defaultTokenTTL   = 30 * time.Minute
+	defaultMaxSession = 8 * time.Hour
 )
 
-// Config contiene la configuración validada del proceso API.
+// Base es lo que necesita cualquier proceso que habla con la base: el API y
+// también los comandos migrate y bootstrap, que no deben exigir secretos que
+// no usan (como la clave de firma de tokens).
 // DatabaseURL incluye credenciales: nunca debe loguearse.
-type Config struct {
-	HTTPAddr        string
-	DatabaseURL     string
-	LogLevel        slog.Level
-	ShutdownTimeout time.Duration
+type Base struct {
+	DatabaseURL string
+	LogLevel    slog.Level
 }
 
-// Load construye la configuración a partir de getenv.
+// Config contiene la configuración validada del proceso API.
+// JWTSigningKey es secreta: nunca debe loguearse.
+type Config struct {
+	Base
+	HTTPAddr        string
+	ShutdownTimeout time.Duration
+	JWTSigningKey   []byte
+	TokenTTL        time.Duration
+	MaxSession      time.Duration
+}
+
+// LoadBase construye la configuración común a partir de getenv.
 // Recibe la función en lugar de leer os.Getenv directamente para poder testearla
 // sin modificar el entorno global. Devuelve todos los errores juntos para que
 // una configuración inválida se corrija en un solo intento.
-func Load(getenv func(string) string) (Config, error) {
-	cfg := Config{
-		HTTPAddr:        defaultHTTPAddr,
-		DatabaseURL:     getenv("DATABASE_URL"),
-		LogLevel:        defaultLogLevel,
-		ShutdownTimeout: defaultShutdownTimeout,
-	}
-
+func LoadBase(getenv func(string) string) (Base, error) {
 	var errs []error
+	base := loadBase(getenv, &errs)
+	if len(errs) > 0 {
+		return Base{}, errors.Join(errs...)
+	}
+	return base, nil
+}
 
+// Load construye la configuración del API a partir de getenv.
+func Load(getenv func(string) string) (Config, error) {
+	var errs []error
+	cfg := Config{
+		Base:            loadBase(getenv, &errs),
+		HTTPAddr:        defaultHTTPAddr,
+		ShutdownTimeout: positiveDuration(getenv, "SHUTDOWN_TIMEOUT", defaultShutdownTimeout, &errs),
+		JWTSigningKey:   []byte(getenv("JWT_SIGNING_KEY")),
+		TokenTTL:        positiveDuration(getenv, "AUTH_TOKEN_TTL", defaultTokenTTL, &errs),
+		MaxSession:      positiveDuration(getenv, "AUTH_MAX_SESSION", defaultMaxSession, &errs),
+	}
 	if v := getenv("HTTP_ADDR"); v != "" {
 		cfg.HTTPAddr = v
 	}
-
-	if cfg.DatabaseURL == "" {
-		errs = append(errs, errors.New("DATABASE_URL is required"))
+	// El largo mínimo lo valida security.NewTokenSigner al arrancar.
+	if len(cfg.JWTSigningKey) == 0 {
+		errs = append(errs, errors.New("JWT_SIGNING_KEY is required (at least 32 random bytes, e.g. openssl rand -base64 48)"))
 	}
-
-	if v := getenv("LOG_LEVEL"); v != "" {
-		if err := cfg.LogLevel.UnmarshalText([]byte(v)); err != nil {
-			errs = append(errs, fmt.Errorf("LOG_LEVEL %q is invalid: use debug, info, warn or error", v))
-		}
-	}
-
-	if v := getenv("SHUTDOWN_TIMEOUT"); v != "" {
-		d, err := time.ParseDuration(v)
-		switch {
-		case err != nil:
-			errs = append(errs, fmt.Errorf("SHUTDOWN_TIMEOUT %q is not a valid duration (example: 10s)", v))
-		case d <= 0:
-			errs = append(errs, fmt.Errorf("SHUTDOWN_TIMEOUT must be positive, got %s", d))
-		default:
-			cfg.ShutdownTimeout = d
-		}
-	}
-
 	if len(errs) > 0 {
 		return Config{}, errors.Join(errs...)
 	}
 	return cfg, nil
+}
+
+func loadBase(getenv func(string) string, errs *[]error) Base {
+	base := Base{DatabaseURL: getenv("DATABASE_URL"), LogLevel: defaultLogLevel}
+	if base.DatabaseURL == "" {
+		*errs = append(*errs, errors.New("DATABASE_URL is required"))
+	}
+	if v := getenv("LOG_LEVEL"); v != "" {
+		if err := base.LogLevel.UnmarshalText([]byte(v)); err != nil {
+			*errs = append(*errs, fmt.Errorf("LOG_LEVEL %q is invalid: use debug, info, warn or error", v))
+		}
+	}
+	return base
+}
+
+// positiveDuration lee una duración opcional; si falta devuelve def.
+func positiveDuration(getenv func(string) string, name string, def time.Duration, errs *[]error) time.Duration {
+	v := getenv(name)
+	if v == "" {
+		return def
+	}
+	d, err := time.ParseDuration(v)
+	switch {
+	case err != nil:
+		*errs = append(*errs, fmt.Errorf("%s %q is not a valid duration (example: 10s)", name, v))
+	case d <= 0:
+		*errs = append(*errs, fmt.Errorf("%s must be positive, got %s", name, d))
+	default:
+		return d
+	}
+	return def
 }

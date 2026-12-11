@@ -12,7 +12,7 @@ GO_TEST_FLAGS ?=
 .DEFAULT_GOAL := help
 .PHONY: help up down logs ps \
 	backend-run backend-fmt backend-fmt-check backend-vet backend-lint backend-test backend-test-integration backend-build \
-	db-migrate db-rollback db-status \
+	db-migrate db-rollback db-status db-bootstrap \
 	frontend-install frontend-dev frontend-lint frontend-format-check frontend-typecheck frontend-test frontend-build \
 	check
 
@@ -54,7 +54,7 @@ backend-test: ## Tests unitarios (los de integración se saltean sin base)
 backend-test-integration: ## Tests incluyendo integración contra PostgreSQL (usa DATABASE_URL de .env)
 	cd backend && ORKESTRIA_TEST_DATABASE_URL="$(TEST_DATABASE_URL)" go test -race -count=1 $(GO_TEST_FLAGS) ./...
 
-backend-build: ## Compila los binarios (api, migrate) en backend/bin/
+backend-build: ## Compila los binarios (api, migrate, bootstrap) en backend/bin/
 	cd backend && go build -o bin/ ./cmd/...
 
 # --- Migraciones (usan DATABASE_URL de .env) ---
@@ -66,6 +66,10 @@ db-rollback: ## Revierte la última migración aplicada
 
 db-status: ## Lista las migraciones y su estado
 	cd backend && go run ./cmd/migrate status
+
+db-bootstrap: ## Crea una cuenta owner con su workspace: make db-bootstrap EMAIL=... WORKSPACE=... (pide la contraseña)
+	@if [ -z "$(EMAIL)" ] || [ -z "$(WORKSPACE)" ]; then echo "usage: make db-bootstrap EMAIL=ana@example.com WORKSPACE=Acme"; exit 1; fi
+	cd backend && go run ./cmd/bootstrap -email "$(EMAIL)" -workspace "$(WORKSPACE)"
 
 # --- Frontend ---
 frontend-install: ## Instala dependencias exactas desde package-lock.json
