@@ -17,11 +17,16 @@ info:
     - A path that matches no route answers `404 not_found`; a known path with the wrong
       method answers `405 method_not_allowed` with an `Allow` header. Both use the envelope.
 
+servers:
+  - url: http://localhost:8080
+    description: Local development (`make up`).
+
 paths:
   /healthz:
     get:
       summary: Liveness. The process is running; dependencies are not checked.
       operationId: healthz
+      security: []
       responses:
         "200":
           description: Alive.
@@ -33,6 +38,7 @@ paths:
     get:
       summary: Readiness. PostgreSQL is reachable.
       operationId: readyz
+      security: []
       responses:
         "200":
           description: Ready (`{"status":"ready"}`).
@@ -54,6 +60,7 @@ paths:
         A missing or empty email or password is not reported separately either: it is
         checked like any other wrong credential and answers `401 invalid_credentials`.
       operationId: login
+      security: []
       requestBody:
         required: true
         content:
