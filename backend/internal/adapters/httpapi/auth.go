@@ -136,7 +136,6 @@ func (a *api) requireAuth(next http.HandlerFunc) http.HandlerFunc {
 		}
 		session, err := a.deps.Tokens.Verify(token)
 		if err != nil {
-			w.Header().Set("WWW-Authenticate", `Bearer error="invalid_token"`)
 			a.fail(w, r, err)
 			return
 		}

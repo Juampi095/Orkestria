@@ -46,8 +46,8 @@ func TestTokenRoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Verify: %v", err)
 	}
-	want := auth.Session{UserID: testUser, AuthTime: authTime, ExpiresAt: testNow.Add(30 * time.Minute)}
-	if got.UserID != want.UserID || !got.AuthTime.Equal(want.AuthTime) || !got.ExpiresAt.Equal(want.ExpiresAt) {
+	want := auth.Session{UserID: testUser, AuthTime: authTime}
+	if got.UserID != want.UserID || !got.AuthTime.Equal(want.AuthTime) {
 		t.Errorf("Verify = %+v, want %+v", got, want)
 	}
 }

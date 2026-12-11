@@ -30,6 +30,8 @@ const (
 	codeVersionNotFound    = "version_not_found"
 	codeInvalidTransition  = "invalid_transition"
 	codeWorkflowArchived   = "workflow_archived"
+	codeNotFound           = "not_found"
+	codeMethodNotAllowed   = "method_not_allowed"
 )
 
 // errorEnvelope es la forma de toda respuesta de error del API.
@@ -81,6 +83,9 @@ func (a *api) fail(w http.ResponseWriter, r *http.Request, err error) {
 	case errors.Is(err, auth.ErrInvalidCredentials):
 		writeError(w, r, http.StatusUnauthorized, codeInvalidCredentials, "invalid email or password", nil)
 	case errors.Is(err, auth.ErrInvalidToken):
+		// RFC 6750 §3: todo 401 por token inválido lleva el desafío, también
+		// cuando lo detecta el caso de uso (usuario deshabilitado, sesión vencida).
+		w.Header().Set("WWW-Authenticate", `Bearer error="invalid_token"`)
 		writeError(w, r, http.StatusUnauthorized, codeInvalidToken, "invalid or expired token", nil)
 	case errors.Is(err, authoring.ErrForbidden):
 		writeError(w, r, http.StatusForbidden, codeForbidden, "you do not have access to this workspace or operation", nil)

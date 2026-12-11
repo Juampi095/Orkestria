@@ -40,7 +40,7 @@ Milestone 1.5 ([ADR-011](ADR-011-defer-authentication-from-m1.md)) adds authenti
 
 - `code` is part of the contract, and clients branch on it. `message` is for humans and never includes internal errors. `request_id` matches the `X-Request-ID` response header and the server logs. The server generates it and ignores any value the client sends.
 - `details[].path` is a JSON Pointer (RFC 6901) into the request body. When publishing, it points into the stored definition of the published version.
-- Status mapping: 400 malformed request, 401 authentication, 403 authorization, 404 not found (also for another workspace's resources), 409 state conflict, 413 body too large, 422 validation, 429 rate limit, 503 overload.
+- Status mapping: 400 malformed request, 401 authentication (always with a `WWW-Authenticate: Bearer` challenge), 403 authorization, 404 not found (also for another workspace's resources and for paths that match no route), 405 wrong method (with `Allow`), 409 state conflict, 413 body too large, 422 validation, 429 rate limit, 503 overload. Every one of them uses the envelope, including the router's own 404 and 405.
 
 **Pagination**
 

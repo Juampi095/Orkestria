@@ -14,6 +14,8 @@ info:
     - Every response carries `X-Request-ID`. Errors use the `ErrorEnvelope` shape;
       clients branch on `error.code`, never on `error.message`.
     - A resource in another workspace answers 404, the same as one that does not exist.
+    - A path that matches no route answers `404 not_found`; a known path with the wrong
+      method answers `405 method_not_allowed` with an `Allow` header. Both use the envelope.
 
 paths:
   /healthz:
@@ -49,6 +51,8 @@ paths:
       description: |
         Rate limited per client IP (10 attempts, 1 more every 12 s). Unknown email,
         wrong password and disabled account are indistinguishable (`invalid_credentials`).
+        A missing or empty email or password is not reported separately either: it is
+        checked like any other wrong credential and answers `401 invalid_credentials`.
       operationId: login
       requestBody:
         required: true
@@ -57,7 +61,6 @@ paths:
             schema:
               type: object
               additionalProperties: false
-              required: [email, password]
               properties:
                 email: { type: string, format: email }
                 password: { type: string }
@@ -389,7 +392,7 @@ components:
         application/json:
           schema: { $ref: "#/components/schemas/ErrorEnvelope" }
     Unauthorized:
-      description: "`unauthenticated` (no bearer token) or `invalid_token` (bad, expired or past the session limit). Sent with `WWW-Authenticate: Bearer`."
+      description: "`unauthenticated` (no bearer token) or `invalid_token` (bad or expired token, session past its limit, or user disabled). Always sent with a `WWW-Authenticate: Bearer` challenge."
       content:
         application/json:
           schema: { $ref: "#/components/schemas/ErrorEnvelope" }

@@ -25,9 +25,8 @@ var (
 // Session es la identidad que prueba un token de acceso válido. AuthTime es
 // el momento del login original: se conserva al renovar y acota la sesión.
 type Session struct {
-	UserID    string
-	AuthTime  time.Time
-	ExpiresAt time.Time
+	UserID   string
+	AuthTime time.Time
 }
 
 // Token es un token de acceso emitido y su vencimiento.

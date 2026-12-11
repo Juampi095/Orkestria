@@ -40,8 +40,42 @@ func NewRouter(logger *slog.Logger, deps Dependencies) http.Handler {
 
 	// Orden: el request id existe antes de loguear, y el recover queda dentro
 	// del access log para que un panic se registre con su status 500.
-	return withRequestID(withAccessLog(logger, withRecover(logger, mux)))
+	return withRequestID(withAccessLog(logger, withRecover(logger, withUnmatchedAsEnvelope(mux))))
 }
+
+// withUnmatchedAsEnvelope responde con el envelope de error cuando ninguna
+// ruta coincide. Sin esto, ServeMux contesta 404/405 en texto plano y un
+// cliente que siempre lee error.code se rompe. No se usa un catch-all "/"
+// porque se tragaría los 405: así se conserva el status y el header Allow
+// que calcula el mux.
+func withUnmatchedAsEnvelope(mux *http.ServeMux) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		h, pattern := mux.Handler(r)
+		if pattern != "" {
+			mux.ServeHTTP(w, r)
+			return
+		}
+		// El handler del mux para "sin ruta" solo escribe status, Allow y un
+		// texto: se lo ejecuta sobre un writer que captura y descarta el body.
+		capture := &unmatchedCapture{header: http.Header{}}
+		h.ServeHTTP(capture, r)
+		if capture.status == http.StatusMethodNotAllowed {
+			w.Header().Set("Allow", capture.header.Get("Allow"))
+			writeError(w, r, http.StatusMethodNotAllowed, codeMethodNotAllowed, "method not allowed for this resource", nil)
+			return
+		}
+		writeError(w, r, http.StatusNotFound, codeNotFound, "resource not found", nil)
+	})
+}
+
+type unmatchedCapture struct {
+	header http.Header
+	status int
+}
+
+func (c *unmatchedCapture) Header() http.Header         { return c.header }
+func (c *unmatchedCapture) WriteHeader(status int)      { c.status = status }
+func (c *unmatchedCapture) Write(b []byte) (int, error) { return len(b), nil }
 
 // route es una ruta del API. La lista vive en routes() y no directamente en el
 // mux para que el test de OpenAPI pueda compararla con el contrato.

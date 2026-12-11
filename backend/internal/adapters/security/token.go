@@ -76,9 +76,5 @@ func (s *TokenSigner) Verify(token string) (auth.Session, error) {
 	if claims.Subject == "" || claims.AuthTime == nil {
 		return auth.Session{}, fmt.Errorf("%w: %w", auth.ErrInvalidToken, errors.New("missing subject or auth_time"))
 	}
-	return auth.Session{
-		UserID:    claims.Subject,
-		AuthTime:  claims.AuthTime.Time,
-		ExpiresAt: claims.ExpiresAt.Time,
-	}, nil
+	return auth.Session{UserID: claims.Subject, AuthTime: claims.AuthTime.Time}, nil
 }

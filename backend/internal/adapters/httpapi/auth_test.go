@@ -51,7 +51,7 @@ func (v fakeVerifier) Verify(token string) (auth.Session, error) {
 	return v.session, nil
 }
 
-var testSession = auth.Session{UserID: "user-1", AuthTime: testNow.Add(-time.Hour), ExpiresAt: testNow.Add(time.Minute)}
+var testSession = auth.Session{UserID: "user-1", AuthTime: testNow.Add(-time.Hour)}
 
 func newAuthRouter(a *fakeAuth) http.Handler {
 	return NewRouter(discardLogger(), Dependencies{
@@ -252,6 +252,11 @@ func TestRenew(t *testing.T) {
 	t.Run("session past its limit", func(t *testing.T) {
 		rec := serve(newAuthRouter(&fakeAuth{err: auth.ErrInvalidToken}), authorized(http.MethodPost, "/api/v1/auth/token/renew", "Bearer good-token"))
 		assertError(t, rec, http.StatusUnauthorized, codeInvalidToken)
+		// El token pasó la verificación, pero el caso de uso lo rechaza: el
+		// desafío Bearer tiene que venir igual (RFC 6750 §3).
+		if got := rec.Header().Get("WWW-Authenticate"); got != `Bearer error="invalid_token"` {
+			t.Errorf("WWW-Authenticate = %q", got)
+		}
 	})
 
 	t.Run("requires a token", func(t *testing.T) {
