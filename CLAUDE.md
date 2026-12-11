@@ -8,6 +8,7 @@ Plataforma de automatización de workflows de negocio asistida por IA: editor vi
 |---|---|
 | `docs/product/product-brief.md` | Visión, usuarios, alcance funcional, no-objetivos |
 | `docs/architecture/architecture-spec.md` | ADRs, dominio, contratos, límites, seguridad, milestones (§15) y quality gates (§14) |
+| `docs/api/openapi.yaml` | Contrato REST implementado (un test lo compara con las rutas del router) |
 | `docs/prompts/backend-prompt.md` | Metodología para tareas de backend |
 | `docs/prompts/frontend-prompt.md` | Metodología para tareas de frontend |
 
@@ -29,7 +30,7 @@ Backend — monolito modular con límites hexagonales. Layout actual y direcció
 - `cmd/migrate` — aplica/revierte migraciones (`up`, `down`, `status`); corre como paso separado, nunca dentro del API.
 - `cmd/bootstrap` — crea una cuenta owner con su workspace (no hay registro público en el MVP); la contraseña solo por stdin.
 - `internal/platform/config` — configuración por variables de entorno.
-- `internal/adapters/httpapi` — router, handlers, ciclo de vida del servidor.
+- `internal/adapters/httpapi` — router, handlers, middleware, ciclo de vida del servidor. Las rutas se declaran en `routes()`; toda ruta nueva va también a `docs/api/openapi.yaml` (si no, falla `TestOpenAPIDocumentsEveryRoute`).
 - `internal/adapters/postgres` — persistencia y migraciones SQL embebidas (goose, `migrations/NNNNN_*.sql` con Up y Down).
 - `internal/platform/ids` — generación de UUID v4 (stdlib).
 - `internal/domain/workflow` — agregado Workflow (ciclo de vida), versiones inmutables, registry de nodos y validación del grafo. Sin dependencias fuera de la stdlib.

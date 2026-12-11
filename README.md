@@ -41,6 +41,8 @@ orkestria/
 ├── CLAUDE.md                         # Permanent project instructions for AI-assisted work
 ├── README.md
 ├── docs/
+│   ├── api/
+│   │   └── openapi.yaml              # REST API contract, checked against the router by a test
 │   ├── product/
 │   │   └── product-brief.md
 │   ├── architecture/
@@ -60,7 +62,7 @@ orkestria/
 │   ├── internal/adapters/security/   # Argon2id password hashing and JWT signing
 │   ├── internal/platform/ids/        # UUID generation
 │   ├── internal/platform/config/     # Environment configuration
-│   ├── internal/adapters/httpapi/    # HTTP router, health checks, server lifecycle
+│   ├── internal/adapters/httpapi/    # HTTP router, handlers, middleware, server lifecycle
 │   ├── internal/adapters/postgres/   # PostgreSQL connection, migrations and repositories
 │   └── Dockerfile
 ├── frontend/                         # React + Vite + TypeScript app
@@ -79,6 +81,8 @@ The Backend and Frontend are separate applications inside one monorepo. Their co
 
 - [Product Brief](docs/product/product-brief.md): product vision, target users, value proposition, MVP scope, user journey, and success criteria.
 - [Architecture Specification](docs/architecture/architecture-spec.md): architecture decisions, domain model, workflow graph rules, node contracts, execution semantics, persistence, APIs, security, MCP, and implementation milestones.
+- [Architecture Decision Records](docs/architecture/decisions/): decisions taken during implementation that extend or clarify the spec.
+- [OpenAPI contract](docs/api/openapi.yaml): the implemented REST API.
 - [Backend Prompt](docs/prompts/backend-prompt.md): individual workflow for backend engineering tasks.
 - [Frontend Prompt](docs/prompts/frontend-prompt.md): individual workflow for frontend engineering tasks.
 - [Pull Request Template](.github/PULL_REQUEST_TEMPLATE.md): problem, solution, validation, and risk summary for each PR.
@@ -98,7 +102,7 @@ The public demo will use fictional data, fixed sample workflows, controlled endp
 
 ## Local development
 
-> Milestone 0 (repository foundation) provides the runnable skeleton only: an API process with health checks connected to PostgreSQL, and an empty frontend shell. No workflow functionality is implemented yet.
+> The backend exposes authentication and workflow authoring (create, version, publish, pause, resume, archive) over HTTP. Execution, the visual editor, AI and MCP come in later milestones; the frontend is still an empty shell.
 
 ### Prerequisites
 
@@ -164,6 +168,35 @@ On success it logs the new `user_id` and `workspace_id`.
 
 **Git Bash on Windows:** it rewrites arguments that start with `/` into Windows paths, so `--entrypoint /bootstrap` breaks. Prefix the Docker command with `MSYS_NO_PATHCONV=1`. Depending on its configuration, Git Bash's own window (mintty) may not be detected as a terminal: if the password is not asked twice, it is being read as a visible line. Use Windows Terminal or the VS Code terminal to type it hidden.
 
+### Using the API
+
+The contract is [docs/api/openapi.yaml](docs/api/openapi.yaml), and [ADR-013](docs/architecture/decisions/ADR-013-access-tokens-workspace-selection-and-api-conventions.md) explains its conventions. A typical session, after `make up` and creating an account:
+
+```bash
+API=http://localhost:8080/api/v1
+
+# 1. Log in: returns a 30-minute token (renew it with POST /auth/token/renew, up to 8 hours)
+TOKEN=$(curl -s -X POST $API/auth/login \
+  -d '{"email":"ana@example.com","password":"<your password>"}' | jq -r .access_token)
+
+# 2. Find your workspace id
+curl -s $API/auth/me -H "Authorization: Bearer $TOKEN"
+WS=<workspace id from /auth/me>
+
+# 3. Workspace-scoped calls send X-Workspace-ID
+curl -s -X POST $API/workflows -H "Authorization: Bearer $TOKEN" -H "X-Workspace-ID: $WS" -d '{
+  "name": "Lead routing",
+  "definition": {"schema_version": "1.0",
+    "nodes": [{"id": "trigger_01", "type": "trigger.manual"}], "edges": []}}'
+
+curl -s "$API/workflows?limit=20" -H "Authorization: Bearer $TOKEN" -H "X-Workspace-ID: $WS"
+```
+
+- Saving a version only checks structure; publishing (`POST /workflows/{id}/publish` with `{"version_id": "..."}`) runs the full validation ([ADR-012](docs/architecture/decisions/ADR-012-workflow-validation-levels-and-paused-publish.md)).
+- Errors share one envelope: `{"error": {"code", "message", "request_id", "details"}}`. Branch on `code`; `request_id` matches the `X-Request-ID` header and the server logs.
+- Lists return `{"items": [...], "next_cursor": ...}`. Pass `next_cursor` back as `?cursor=` until it is `null`.
+- Roles: viewers read; editors also create, save, publish, pause and resume; only owners archive.
+
 ### Database migrations
 
 Schema changes are versioned SQL files in `backend/internal/adapters/postgres/migrations/`, applied with [goose](https://github.com/pressly/goose) and embedded in the backend binary. Each migration runs in its own transaction, and a PostgreSQL advisory lock prevents two processes from migrating at once.
@@ -204,7 +237,7 @@ Schema changes are versioned SQL files in `backend/internal/adapters/postgres/mi
 
 ## Current implementation milestones
 
-See the [Architecture Specification](docs/architecture/architecture-spec.md#15-implementation-order) for the complete milestone plan. Milestone 0 (repository foundation) is complete. Milestone 1 (domain and workflow authoring) is in progress; it has no HTTP endpoints yet (see [ADR-011](docs/architecture/decisions/ADR-011-defer-authentication-from-m1.md)).
+See the [Architecture Specification](docs/architecture/architecture-spec.md#15-implementation-order) for the complete milestone plan. Milestones 0 (repository foundation) and 1 (domain and workflow authoring) are complete. Milestone 1.5 (authentication and the workflow API, see [ADR-011](docs/architecture/decisions/ADR-011-defer-authentication-from-m1.md)) is in progress: the endpoints work, and tenant-isolation tests and the final review remain.
 
 ## License
 
