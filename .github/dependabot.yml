@@ -1,0 +1,63 @@
+# Actualizaciones de versión mensuales, una PR por ecosistema con minor + patch.
+# Los major llegan en PRs individuales: suelen romper y conviene revisarlos de a uno.
+# Lo que Dependabot no ve (golangci-lint en ci.yml, Redocly en el Makefile, la
+# directiva go de go.mod, Node en .nvmrc) se revisa a mano al iniciar cada milestone.
+version: 2
+
+updates:
+  - package-ecosystem: gomod
+    directory: /backend
+    schedule:
+      interval: monthly
+    commit-message:
+      prefix: chore
+      include: scope
+    groups:
+      go-modules:
+        update-types: [minor, patch]
+
+  - package-ecosystem: npm
+    directory: /frontend
+    schedule:
+      interval: monthly
+    commit-message:
+      prefix: chore
+      include: scope
+    groups:
+      npm-packages:
+        update-types: [minor, patch]
+
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: monthly
+    commit-message:
+      prefix: ci
+    groups:
+      github-actions:
+        update-types: [minor, patch]
+
+  - package-ecosystem: docker
+    directory: /backend
+    schedule:
+      interval: monthly
+    commit-message:
+      prefix: chore
+      include: scope
+    groups:
+      docker-images:
+        update-types: [minor, patch]
+
+  - package-ecosystem: docker-compose
+    directory: /
+    schedule:
+      interval: monthly
+    commit-message:
+      prefix: chore
+      include: scope
+    # Imagen construida localmente por Compose: no existe en ningún registry.
+    ignore:
+      - dependency-name: orkestria-backend
+    groups:
+      compose-images:
+        update-types: [minor, patch]

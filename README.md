@@ -69,6 +69,7 @@ orkestria/
 │   └── src/app/
 ├── .github/
 │   ├── PULL_REQUEST_TEMPLATE.md
+│   ├── dependabot.yml                # Monthly grouped dependency updates
 │   └── workflows/ci.yml
 ├── docker-compose.yml                # Local PostgreSQL + migrations + API
 ├── .env.example

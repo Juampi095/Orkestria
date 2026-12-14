@@ -20,7 +20,7 @@ No reabrir decisiones aprobadas (ADR-001..010 en la spec; ADR-011 en adelante en
 backend/    Go (módulo github.com/Juampi095/Orkestria/backend), net/http ServeMux, log/slog, pgx/v5
 frontend/   React + Vite + TypeScript (strict), ESLint + Prettier, Vitest + Testing Library
 docs/       producto, arquitectura y prompts
-.github/    template de PR y workflow de CI
+.github/    template de PR, workflow de CI y Dependabot (mensual, agrupado)
 docker-compose.yml, Makefile, .env.example en la raíz
 ```
 
