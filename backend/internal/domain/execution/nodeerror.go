@@ -20,9 +20,9 @@ const (
 // NodeError es el error que devuelve la ejecución de un nodo. Code es estable
 // (lo ve el usuario en el historial); Message no lleva secretos ni payloads.
 type NodeError struct {
-	Kind    ErrorKind
-	Code    string
-	Message string
+	Kind    ErrorKind `json:"kind"`
+	Code    string    `json:"code"`
+	Message string    `json:"message"`
 }
 
 func (e *NodeError) Error() string {
@@ -32,6 +32,15 @@ func (e *NodeError) Error() string {
 // PermanentError crea un error que no se reintenta.
 func PermanentError(code, format string, args ...any) *NodeError {
 	return &NodeError{Kind: ErrorPermanent, Code: code, Message: fmt.Sprintf(format, args...)}
+}
+
+// CodeLeaseExpired: el worker que procesaba el nodo dejó de responder (se cayó
+// o se colgó) y su lease venció. Cuenta como un intento (decisión D3).
+const CodeLeaseExpired = "lease_expired"
+
+// LeaseExpiredError es el error que registra el reaper al recuperar un job.
+func LeaseExpiredError() *NodeError {
+	return RetryableError(CodeLeaseExpired, "the worker processing this node stopped responding")
 }
 
 // RetryableError crea un error transitorio que se reintenta si quedan intentos.
