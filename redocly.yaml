@@ -1,0 +1,7 @@
+# Configuración de `make openapi-lint` (Redocly CLI, versión fijada en el Makefile).
+# recommended-strict = el set "recommended" con todas las advertencias como
+# errores: el linter no tiene un modo "fallar con warnings", y una advertencia
+# que no rompe el CI termina ignorada. Las excepciones intencionales están en
+# .redocly.lint-ignore.yaml, una por lugar del contrato.
+extends:
+  - recommended-strict

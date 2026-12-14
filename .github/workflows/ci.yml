@@ -84,3 +84,7 @@ jobs:
         run: make frontend-test
       - name: Build
         run: make frontend-build
+      # Va en este job porque ya tiene Node con la versión fijada, y así queda
+      # dentro de un check exigido por el ruleset de main/develop.
+      - name: Lint OpenAPI contract
+        run: make openapi-lint

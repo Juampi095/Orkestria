@@ -14,6 +14,7 @@ GO_TEST_FLAGS ?=
 	backend-run backend-fmt backend-fmt-check backend-vet backend-lint backend-test backend-test-integration backend-build \
 	db-migrate db-rollback db-status db-bootstrap \
 	frontend-install frontend-dev frontend-lint frontend-format-check frontend-typecheck frontend-test frontend-build \
+	openapi-lint \
 	check
 
 help: ## Lista los comandos disponibles
@@ -94,4 +95,13 @@ frontend-build: ## Build de producción
 	cd frontend && npm run build
 
 # --- Agregado ---
-check: backend-fmt-check backend-vet backend-lint backend-test backend-build frontend-format-check frontend-lint frontend-typecheck frontend-test frontend-build ## Todos los checks de CI
+# --- Contrato del API ---
+
+# Versión exacta, como golangci-lint: una release nueva puede traer reglas
+# nuevas y romper el CI sin que haya cambiado el contrato.
+REDOCLY_VERSION := 2.91.0
+
+openapi-lint: ## Valida docs/api/openapi.yaml con Redocly (config en redocly.yaml; requiere Node)
+	npx --yes @redocly/cli@$(REDOCLY_VERSION) lint docs/api/openapi.yaml
+
+check: backend-fmt-check backend-vet backend-lint backend-test backend-build frontend-format-check frontend-lint frontend-typecheck frontend-test frontend-build openapi-lint ## Todos los checks de CI

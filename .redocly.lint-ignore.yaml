@@ -1,0 +1,16 @@
+# Excepciones puntuales a `make openapi-lint`: cada entrada ignora UNA regla en
+# UN lugar del contrato (JSON Pointer), no la regla entera. Cualquier problema
+# nuevo, aunque sea de la misma regla en otro lugar, sigue fallando el CI.
+# Regenerable con: npx @redocly/cli@<versión del Makefile> lint docs/api/openapi.yaml --generate-ignore-file
+# (revisar el diff y conservar estos comentarios).
+docs/api/openapi.yaml:
+  # El repo todavía no otorga licencia (ver "License" en el README).
+  info-license:
+    - '#/info'
+  # No hay deploy hasta el Milestone 5: el único servidor es el local.
+  no-server-example.com:
+    - '#/servers/0/url'
+  # Los health checks no tienen respuestas 4xx: no reciben parámetros ni auth.
+  operation-4xx-response:
+    - '#/paths/~1healthz/get/responses'
+    - '#/paths/~1readyz/get/responses'
