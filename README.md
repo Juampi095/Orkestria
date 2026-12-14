@@ -143,10 +143,11 @@ make backend-run
 | Command | Purpose |
 |---|---|
 | `make help` | List all commands |
-| `make check` | Run every CI check locally (Go format, vet, golangci-lint, tests, build; frontend format, lint, typecheck, tests, build) |
+| `make check` | Run every CI check locally (Go format, vet, golangci-lint, tests, build; frontend format, lint, typecheck, tests, build; OpenAPI lint) |
 | `make backend-test` | Go unit tests (integration tests skip without a database) |
 | `make backend-test-integration` | Go tests including PostgreSQL integration, using `DATABASE_URL` from `.env` |
 | `make frontend-test` | Frontend tests with Vitest |
+| `make openapi-lint` | Validate `docs/api/openapi.yaml` with Redocly (`redocly.yaml`; exceptions in `.redocly.lint-ignore.yaml`) |
 | `make db-migrate` / `make db-rollback` / `make db-status` | Apply pending migrations / roll back the last one / list their state (uses `DATABASE_URL`) |
 | `make db-bootstrap EMAIL=... WORKSPACE=...` | Create an owner account with its workspace; prompts for the password (uses `DATABASE_URL`) |
 
