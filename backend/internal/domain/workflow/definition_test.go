@@ -42,7 +42,8 @@ func TestDecodeErrorsDoNotLeakGoTypes(t *testing.T) {
 		name, raw, want string
 	}{
 		{"wrong type at a field", `{"nodes": "x"}`, `field "nodes" has the wrong type (got string)`},
-		{"wrong type deep inside", `{"nodes": [{"id": "a", "position": {"x": "1"}}]}`, `field "nodes.position.x" has the wrong type (got string)`},
+		// Desde Go 1.27, encoding/json incluye los índices de los arrays en el campo.
+		{"wrong type deep inside", `{"nodes": [{"id": "a", "position": {"x": "1"}}]}`, `field "nodes.0.position.x" has the wrong type (got string)`},
 		{"not an object", `[]`, "expected a JSON object, got array"},
 		{"unknown field", `{"schema_version": "1.0", "nope": 1}`, `unknown field "nope"`},
 		{"truncated", `{"nodes": [`, "unexpected end of JSON"},

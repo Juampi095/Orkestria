@@ -1,6 +1,6 @@
 module github.com/Juampi095/Orkestria/backend
 
-go 1.26.12
+go 1.27.5
 
 require (
 	github.com/golang-jwt/jwt/v5 v5.4.0
