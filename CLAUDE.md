@@ -34,7 +34,8 @@ Backend — monolito modular con límites hexagonales. Layout actual y direcció
 - `internal/adapters/postgres` — persistencia y migraciones SQL embebidas (goose, `migrations/NNNNN_*.sql` con Up y Down). `postgres/postgrestest` crea la base temporal de los tests de integración; no importa `postgres` para poder usarse desde sus propios tests sin ciclos.
 - `cmd/api/api_integration_test.go` — tests de API de punta a punta con el wiring real (aislamiento entre tenants y autorización, spec §14).
 - `internal/platform/ids` — generación de UUID v4 (stdlib).
-- `internal/domain/workflow` — agregado Workflow (ciclo de vida), versiones inmutables, registry de nodos y validación del grafo. Sin dependencias fuera de la stdlib.
+- `internal/domain/workflow` — agregado Workflow (ciclo de vida), versiones inmutables, registry de nodos, validación del grafo y evaluación de ValueExpressions y de los nodos puros (transform, condition). Sin dependencias fuera de la stdlib.
+- `internal/domain/execution` — estados de ejecución, nodo y job con sus transiciones, errores tipados de nodo y política de reintentos (backoff con jitter).
 - `internal/domain/identity` — usuarios, workspaces, roles y sus permisos; validación de email, contraseña y nombre de workspace.
 - `internal/application/auth` — login, renovación del token, usuario actual y bootstrap de la cuenta owner. Define sus puertos (`UserStore`, `OwnerStore`, `PasswordHasher`, `TokenIssuer`).
 - `internal/adapters/security` — Argon2id (hash de contraseñas) y firma/verificación de JWT HS256.

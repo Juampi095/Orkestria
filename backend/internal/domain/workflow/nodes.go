@@ -33,8 +33,9 @@ const (
 )
 
 // nodeSpec describe lo que el dominio sabe de un tipo de nodo: si es trigger,
-// qué puertos expone y cómo se valida su config. La ejecución de cada tipo no
-// vive acá: llega con el motor (M2+) y depende de adaptadores externos.
+// qué puertos expone y cómo se valida su config. De la ejecución, acá solo
+// viven los nodos puros (data.transform y logic.condition, en evaluate.go); los
+// que dependen de servicios externos se ejecutan con adaptadores fuera del dominio.
 type nodeSpec struct {
 	trigger bool
 	ports   []Port

@@ -55,7 +55,8 @@ orkestria/
 │   ├── cmd/api/                      # API entry point and wiring
 │   ├── cmd/migrate/                  # Schema migration command (up, down, status)
 │   ├── cmd/bootstrap/                # Creates an owner account with its workspace
-│   ├── internal/domain/workflow/     # Workflow lifecycle, versions, graph validation
+│   ├── internal/domain/workflow/     # Workflow lifecycle, versions, graph validation, expression evaluation
+│   ├── internal/domain/execution/    # Execution, node and job states; node errors and retry policy
 │   ├── internal/domain/identity/     # Users, workspaces, roles and permissions
 │   ├── internal/application/authoring/ # Workflow authoring use cases and authorization
 │   ├── internal/application/auth/    # Login, token renewal, current user, owner bootstrap
