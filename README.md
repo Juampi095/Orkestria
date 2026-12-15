@@ -70,6 +70,7 @@ orkestria/
 │   └── src/app/
 ├── .github/
 │   ├── PULL_REQUEST_TEMPLATE.md
+│   ├── dependabot.yml                # Monthly grouped dependency updates
 │   └── workflows/ci.yml
 ├── docker-compose.yml                # Local PostgreSQL + migrations + API
 ├── .env.example
@@ -108,7 +109,7 @@ The public demo will use fictional data, fixed sample workflows, controlled endp
 ### Prerequisites
 
 - Docker with Docker Compose
-- Go 1.26+
+- Go 1.27+
 - golangci-lint v2.16.0, the version pinned in CI (`go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.16.0`)
 - Node.js 24+ (see `frontend/.nvmrc`)
 - GNU Make and a POSIX shell (on Windows, Git Bash)

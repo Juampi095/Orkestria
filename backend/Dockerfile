@@ -1,5 +1,5 @@
 # Etapa de build: compila un binario estático (CGO deshabilitado) para poder usar una imagen final mínima.
-FROM golang:1.26-alpine AS build
+FROM golang:1.27-alpine AS build
 WORKDIR /src
 
 # Copiar primero go.mod/go.sum permite cachear la descarga de dependencias entre builds.
