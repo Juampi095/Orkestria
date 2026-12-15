@@ -84,6 +84,10 @@ CREATE UNIQUE INDEX workflow_executions_webhook_idempotency_key
 CREATE TABLE node_executions (
     id            uuid PRIMARY KEY DEFAULT gen_random_uuid(),
     execution_id  uuid NOT NULL REFERENCES workflow_executions (id) ON DELETE CASCADE,
+    -- Orden en que se alcanzaron los nodos. Igual que en execution_events, no
+    -- depende del reloj: dos nodos pueden compartir created_at y un uuid
+    -- aleatorio no ordena.
+    sequence      bigint GENERATED ALWAYS AS IDENTITY,
     node_id       text NOT NULL,
     node_type     text NOT NULL,
     status        text NOT NULL CHECK (status IN ('QUEUED', 'RUNNING', 'RETRY_WAIT', 'SUCCEEDED', 'FAILED', 'CANCELLED')),
@@ -97,6 +101,7 @@ CREATE TABLE node_executions (
     -- Sin loops en el MVP: cada nodo se ejecuta como mucho una vez (spec §2.7).
     -- También sirve de índice para buscar los nodos de una ejecución.
     CONSTRAINT node_executions_execution_node_key UNIQUE (execution_id, node_id),
+    CONSTRAINT node_executions_sequence_key UNIQUE (sequence),
     -- Destino de la FK compuesta de execution_events.
     CONSTRAINT node_executions_execution_id_id_key UNIQUE (execution_id, id),
     CONSTRAINT node_executions_finished_iff_terminal CHECK (
@@ -106,7 +111,7 @@ CREATE TABLE node_executions (
     CONSTRAINT node_executions_failed_has_error CHECK (status <> 'FAILED' OR error_data IS NOT NULL)
 );
 
-CREATE INDEX node_executions_execution_created_idx ON node_executions (execution_id, created_at);
+CREATE INDEX node_executions_execution_sequence_idx ON node_executions (execution_id, sequence);
 
 -- Cola durable (ADR-002). Un job por nodo: los reintentos reusan la fila.
 CREATE TABLE execution_jobs (

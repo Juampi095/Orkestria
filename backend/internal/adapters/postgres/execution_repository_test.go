@@ -233,6 +233,38 @@ func TestExecutionRepositoryRunsToSuccess(t *testing.T) {
 	}
 }
 
+// TestExecutionRepositoryNodesKeepReachOrder: con todos los nodos creados en
+// el mismo instante, el orden tiene que venir de sequence, no del reloj ni del
+// uuid. Con 7 nodos, acertar el orden por casualidad es 1 en 5040.
+func TestExecutionRepositoryNodesKeepReachOrder(t *testing.T) {
+	f := newExecutionFixture(t)
+	ctx := context.Background()
+	id := f.start(t, repoNow)
+
+	want := []string{"trigger_01"}
+	for i := 1; i <= 6; i++ {
+		next := fmt.Sprintf("step_%d", i)
+		c := f.mustClaim(t, "w1", repoNow)
+		done := execution.Completion{
+			Output: json.RawMessage(`{}`),
+			Next:   &execution.NextNode{NodeID: next, NodeType: string(workflow.NodeDataTransform)},
+			Now:    repoNow,
+		}
+		if err := f.repo.Complete(ctx, c, done); err != nil {
+			t.Fatalf("complete %s: %v", c.NodeID, err)
+		}
+		want = append(want, next)
+	}
+
+	var got []string
+	for _, n := range f.nodes(t, id) {
+		got = append(got, n.NodeID)
+	}
+	if !slices.Equal(got, want) {
+		t.Errorf("nodes = %v, want %v", got, want)
+	}
+}
+
 func TestExecutionRepositoryRetryWaitsUntilAvailable(t *testing.T) {
 	f := newExecutionFixture(t)
 	ctx := context.Background()

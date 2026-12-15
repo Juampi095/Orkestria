@@ -629,7 +629,7 @@ func (r *ExecutionRepository) Nodes(ctx context.Context, workspaceID, executionI
 			n.input_data, n.output_data, n.error_data, n.created_at, n.started_at, n.finished_at
 		FROM node_executions n JOIN workflow_executions e ON e.id = n.execution_id
 		WHERE e.workspace_id = $1 AND e.id = $2
-		ORDER BY n.created_at, n.id`, workspaceID, executionID)
+		ORDER BY n.sequence`, workspaceID, executionID)
 	if err != nil {
 		return nil, fmt.Errorf("list node executions: %w", err)
 	}

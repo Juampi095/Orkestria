@@ -114,9 +114,6 @@ func (env *engineEnv) start(t *testing.T, payload string) string {
 	if err != nil {
 		t.Fatalf("start: %v", err)
 	}
-	// Como en la realidad, el worker procesa después de que se creó la
-	// ejecución: el orden de los nodos depende de created_at.
-	env.now = env.now.Add(time.Millisecond)
 	return e.ID
 }
 
