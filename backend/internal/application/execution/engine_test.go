@@ -425,3 +425,16 @@ func TestRecoverExpiredLeases(t *testing.T) {
 		t.Errorf("err = %v, want wrapped %v", err, errBoom)
 	}
 }
+
+func TestProcessNextRecordsAFailureWhenTheResultCannotBeSaved(t *testing.T) {
+	f := newEngineFixture(t, "shape", 1)
+	f.queue.completeErr = errBoom // por ejemplo, un valor que la base rechaza
+	err := f.process(t)
+	if !errors.Is(err, errBoom) {
+		t.Fatalf("err = %v, want the cause for the logs", err)
+	}
+	got := f.failure(t)
+	if got.Error.Code != CodeInternalError || got.Error.Kind != domain.ErrorRetryable || got.RetryAt == nil {
+		t.Errorf("failure = %+v (error %+v), want a retryable %s", got, got.Error, CodeInternalError)
+	}
+}

@@ -6,31 +6,13 @@ import (
 	"time"
 )
 
-// assertTerminal compara Terminal() de cada estado con el conjunto esperado.
-// Las transiciones las hace cumplir el repositorio en SQL; acá solo se prueba
-// qué estados son finales, que es lo que consume la aplicación.
-func assertTerminal[S ~string](t *testing.T, all []S, terminal map[S]bool, isTerminal func(S) bool) {
-	t.Helper()
-	for _, s := range all {
-		if got := isTerminal(s); got != terminal[s] {
+func TestTerminalStatuses(t *testing.T) {
+	terminal := map[Status]bool{StatusSucceeded: true, StatusFailed: true, StatusCancelled: true}
+	for _, s := range []Status{StatusQueued, StatusRunning, StatusCancelRequested, StatusSucceeded, StatusFailed, StatusCancelled, "BOGUS"} {
+		if got := s.Terminal(); got != terminal[s] {
 			t.Errorf("%s.Terminal() = %v, want %v", s, got, terminal[s])
 		}
 	}
-}
-
-func TestTerminalStatuses(t *testing.T) {
-	assertTerminal(t,
-		[]Status{StatusQueued, StatusRunning, StatusCancelRequested, StatusSucceeded, StatusFailed, StatusCancelled, "BOGUS"},
-		map[Status]bool{StatusSucceeded: true, StatusFailed: true, StatusCancelled: true},
-		Status.Terminal)
-	assertTerminal(t,
-		[]NodeStatus{NodeQueued, NodeRunning, NodeRetryWait, NodeSucceeded, NodeFailed, NodeCancelled, "BOGUS"},
-		map[NodeStatus]bool{NodeSucceeded: true, NodeFailed: true, NodeCancelled: true},
-		NodeStatus.Terminal)
-	assertTerminal(t,
-		[]JobStatus{JobQueued, JobRunning, JobCompleted, JobDead, "BOGUS"},
-		map[JobStatus]bool{JobCompleted: true, JobDead: true},
-		JobStatus.Terminal)
 }
 
 func TestShouldRetry(t *testing.T) {

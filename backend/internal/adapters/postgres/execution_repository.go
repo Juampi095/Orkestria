@@ -155,9 +155,9 @@ func (r *ExecutionRepository) Claim(ctx context.Context, workerID string, now, l
 		if err := tx.QueryRow(ctx, `
 			UPDATE node_executions SET status = $2, attempt_count = $3, started_at = COALESCE(started_at, $4)
 			WHERE id = $1
-			RETURNING execution_id, node_id, node_type`,
+			RETURNING execution_id, node_id`,
 			c.NodeExecutionID, execution.NodeRunning, c.Attempt, now,
-		).Scan(&executionID, &c.NodeID, &c.NodeType); err != nil {
+		).Scan(&executionID, &c.NodeID); err != nil {
 			return fmt.Errorf("start node execution: %w", err)
 		}
 		if err := insertEvent(ctx, tx, executionID, c.NodeExecutionID, execution.EventNodeStarted,

@@ -101,22 +101,33 @@ func (e *Engine) process(ctx context.Context, c domain.Claim, claimedAt time.Tim
 	switch {
 	case err == nil:
 		done := domain.Completion{Input: s.input, Output: s.output, Next: s.next, Now: e.deps.Now()}
-		if err := e.deps.Queue.Complete(ctx, c, done); err != nil {
+		err := e.deps.Queue.Complete(ctx, c, done)
+		switch {
+		case err == nil:
+			return nil
+		case errors.Is(err, domain.ErrLeaseLost):
 			return fmt.Errorf("complete node %s: %w", c.NodeID, err)
+		default:
+			// No se pudo guardar el resultado: se registra como fallo en vez de
+			// dejar el job trabado hasta que venza el lease.
+			return e.failInternal(ctx, c, fmt.Errorf("complete node %s: %w", c.NodeID, err))
 		}
-		return nil
 	case errors.As(err, &nodeErr):
 		return e.fail(ctx, c, s.input, nodeErr)
 	default:
-		// Falla de infraestructura, no del nodo: se reintenta con el backoff
-		// normal. El detalle no va al historial (lo ve el usuario); vuelve al
-		// llamador para que lo registre en los logs.
-		internal := domain.RetryableError(CodeInternalError, "the engine could not process this node")
-		if failErr := e.fail(ctx, c, nil, internal); failErr != nil {
-			return errors.Join(fmt.Errorf("process node %s: %w", c.NodeID, err), failErr)
-		}
-		return fmt.Errorf("process node %s: %w", c.NodeID, err)
+		return e.failInternal(ctx, c, fmt.Errorf("process node %s: %w", c.NodeID, err))
 	}
+}
+
+// failInternal registra una falla de infraestructura, no del nodo: se
+// reintenta con el backoff normal. El detalle no va al historial (lo ve el
+// usuario); vuelve al llamador para que lo registre en los logs.
+func (e *Engine) failInternal(ctx context.Context, c domain.Claim, cause error) error {
+	internal := domain.RetryableError(CodeInternalError, "the engine could not process this node")
+	if failErr := e.fail(ctx, c, nil, internal); failErr != nil {
+		return errors.Join(cause, failErr)
+	}
+	return cause
 }
 
 // reapBatch acota cuántos jobs recupera una pasada del reaper, para que una

@@ -100,6 +100,9 @@ func TestExpressionEvaluate(t *testing.T) {
 		{"to_number number", op("to_number", ref("/body/age")), json.Number("42")},
 		{"to_number exponent", op("to_number", lit(`"-1.5e3"`)), json.Number("-1.5e3")},
 		{"to_number null", op("to_number", ref("/body/phone")), nil},
+		{"to_number zero with big exponent", op("to_number", lit(`"0e999999"`)), json.Number("0e999999")},
+		{"to_number largest in range", op("to_number", lit(`"9.99e999"`)), json.Number("9.99e999")},
+		{"to_number smallest in range", op("to_number", lit(`"-1e-1000"`)), json.Number("-1e-1000")},
 		{"concat mixed scalars", op("concat", ref("/body/name"), lit(`" "`), ref("/body/age"), lit(`" "`), ref("/body/vip")), "Ana 42 true"},
 		{"concat skips null", op("concat", ref("/body/name"), ref("/body/phone"), lit(`"!"`)), "Ana!"},
 	}
@@ -137,6 +140,12 @@ func TestExpressionEvaluateErrors(t *testing.T) {
 		{"to_number NaN", op("to_number", lit(`"NaN"`)), EvalCodeInvalidNumber, "/x/args/0"},
 		{"to_number Inf", op("to_number", lit(`"Inf"`)), EvalCodeInvalidNumber, "/x/args/0"},
 		{"to_number bool", op("to_number", ref("/body/vip")), EvalCodeTypeMismatch, "/x/args/0"},
+		// Válidos para JSON pero fuera de lo que PostgreSQL guarda en jsonb.
+		{"to_number too large", op("to_number", lit(`"1e200000"`)), EvalCodeInvalidNumber, "/x/args/0"},
+		{"to_number at the upper bound", op("to_number", lit(`"1e1000"`)), EvalCodeInvalidNumber, "/x/args/0"},
+		{"to_number too small", op("to_number", lit(`"1e-1001"`)), EvalCodeInvalidNumber, "/x/args/0"},
+		{"to_number exponent overflow", op("to_number", lit(`"1e99999999999999999999"`)), EvalCodeInvalidNumber, "/x/args/0"},
+		{"to_number too many digits", op("to_number", lit(`"`+strings.Repeat("1", 101)+`"`)), EvalCodeInvalidNumber, "/x/args/0"},
 		{"concat array", op("concat", ref("/body/name"), ref("/body/tags")), EvalCodeTypeMismatch, "/x/args/1"},
 		{"error in nested arg keeps path", op("lowercase", op("trim", ref("/body/age"))), EvalCodeTypeMismatch, "/x/args/0/args/0"},
 		{"unknown operation", op("eval", lit(`"x"`)), EvalCodeInvalidConfig, "/x/name"},

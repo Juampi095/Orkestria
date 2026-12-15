@@ -60,11 +60,13 @@ orkestria/
 │   ├── internal/domain/identity/     # Users, workspaces, roles and permissions
 │   ├── internal/application/authoring/ # Workflow authoring use cases and authorization
 │   ├── internal/application/auth/    # Login, token renewal, current user, owner bootstrap
+│   ├── internal/application/execution/ # Execution use cases and the node processing engine
 │   ├── internal/adapters/security/   # Argon2id password hashing and JWT signing
 │   ├── internal/platform/ids/        # UUID generation
 │   ├── internal/platform/config/     # Environment configuration
 │   ├── internal/adapters/httpapi/    # HTTP router, handlers, middleware, server lifecycle
-│   ├── internal/adapters/postgres/   # PostgreSQL connection, migrations and repositories
+│   ├── internal/adapters/postgres/   # PostgreSQL connection, migrations, repositories and the durable job queue
+│   ├── internal/adapters/worker/     # Execution worker runtime: job loops, lease reaper, graceful shutdown
 │   └── Dockerfile
 ├── frontend/                         # React + Vite + TypeScript app
 │   └── src/app/

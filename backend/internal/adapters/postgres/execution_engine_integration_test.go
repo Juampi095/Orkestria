@@ -250,6 +250,18 @@ func TestEngineRunsWorkflowsWithPostgres(t *testing.T) {
 	})
 }
 
+// toNumberDefinition convierte un texto del payload a número.
+const toNumberDefinition = `{
+  "schema_version": "1.0",
+  "nodes": [
+    {"id": "start", "type": "trigger.manual"},
+    {"id": "parse", "type": "data.transform", "config": {"fields": {
+      "n": {"kind": "operation", "name": "to_number", "args": [{"kind": "reference", "node_id": "start", "path": "/payload/n"}]}
+    }}}
+  ],
+  "edges": [{"id": "e1", "source_node_id": "start", "source_port": "next", "target_node_id": "parse"}]
+}`
+
 func TestEngineFailsNodesWithPostgres(t *testing.T) {
 	tests := []struct {
 		name       string
@@ -258,6 +270,10 @@ func TestEngineFailsNodesWithPostgres(t *testing.T) {
 		wantNodes  []string
 		wantCode   string
 	}{
+		// Válido para JSON pero fuera del rango de numeric en PostgreSQL: si
+		// llegara a la salida, el Complete fallaría y el job quedaría trabado.
+		{"number out of range", toNumberDefinition, `{"n": "1e200000"}`,
+			[]string{"start:SUCCEEDED", "parse:FAILED"}, "invalid_number"},
 		{"node without runner", httpDefinition, `{}`,
 			[]string{"start:SUCCEEDED", "call:FAILED"}, appexec.CodeUnsupportedNode},
 		{"type mismatch at runtime", routingDefinition, `{"email": 42}`,

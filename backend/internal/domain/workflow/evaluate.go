@@ -204,6 +204,43 @@ func scalarString(path, op string, v any) (string, error) {
 // lugar de strconv.ParseFloat porque este acepta además hex, "Inf" y "NaN".
 var jsonNumberPattern = regexp.MustCompile(`^-?(0|[1-9][0-9]*)(\.[0-9]+)?([eE][+-]?[0-9]+)?$`)
 
+// Rango de los números que produce to_number. Las salidas se guardan en
+// jsonb, que almacena los números como numeric de PostgreSQL (hasta 131072
+// dígitos enteros y 16383 decimales): un número válido para JSON como 1e200000
+// no entra y haría fallar el guardado. Estos límites quedan muy por dentro de
+// ese rango y cubren cualquier valor de negocio razonable.
+const maxNumberText = 100
+
+var (
+	minNumberMagnitude = mustParseNumber("1e-1000")
+	maxNumberMagnitude = mustParseNumber("1e1000")
+)
+
+func mustParseNumber(s string) *big.Float {
+	f, _, err := big.ParseFloat(s, 10, numberPrecision, big.ToNearestEven)
+	if err != nil {
+		panic(err)
+	}
+	return f
+}
+
+// storableNumber indica si un número ya validado con la gramática JSON entra
+// en el rango soportado: cero o una magnitud entre 1e-1000 y 1e1000.
+func storableNumber(s string) bool {
+	if len(s) > maxNumberText {
+		return false
+	}
+	f, _, err := big.ParseFloat(s, 10, numberPrecision, big.ToNearestEven)
+	if err != nil || f.IsInf() {
+		return false
+	}
+	if f.Sign() == 0 {
+		return true
+	}
+	magnitude := new(big.Float).Abs(f)
+	return magnitude.Cmp(minNumberMagnitude) >= 0 && magnitude.Cmp(maxNumberMagnitude) < 0
+}
+
 func toNumber(path string, v any) (any, error) {
 	switch x := v.(type) {
 	case nil:
@@ -214,6 +251,9 @@ func toNumber(path string, v any) (any, error) {
 		s := strings.TrimSpace(x)
 		if !jsonNumberPattern.MatchString(s) {
 			return nil, evalError(EvalCodeInvalidNumber, path+"/args/0", "to_number cannot parse %q as a number", truncate(x))
+		}
+		if !storableNumber(s) {
+			return nil, evalError(EvalCodeInvalidNumber, path+"/args/0", "to_number: %q is out of the supported range", truncate(x))
 		}
 		return json.Number(s), nil
 	default:

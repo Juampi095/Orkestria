@@ -120,7 +120,6 @@ type Claim struct {
 	Attempt         int
 	NodeExecutionID string
 	NodeID          string
-	NodeType        string
 	Execution       Execution
 }
 

@@ -32,6 +32,20 @@ import (
 // dbConnectTimeout acota la espera inicial a PostgreSQL para fallar rápido y con un error claro.
 const dbConnectTimeout = 10 * time.Second
 
+// httpPoolConns son las conexiones que quedan para los requests HTTP además
+// de las que usan los workers. Es un piso: el default de pgx puede ser mayor.
+const httpPoolConns = 4
+
+// poolSize es el mínimo de conexiones del pool del API: una por worker, una
+// para el reaper y las reservadas para HTTP. Así un backlog en la cola, que
+// mantiene ocupado a cada worker, no deja a los requests esperando conexión.
+func poolSize(workers int) int {
+	if workers == 0 {
+		return 0 // sin workers alcanza el default de pgx
+	}
+	return workers + 1 + httpPoolConns
+}
+
 // Tiempos del worker. El polling es la decisión D2; el reaper corre bastante
 // más seguido que el lease (60 s) para recuperar un job poco después de que vence.
 const (
@@ -65,7 +79,7 @@ func run(ctx context.Context, logger *slog.Logger, level *slog.LevelVar) error {
 
 	connectCtx, cancelConnect := context.WithTimeout(ctx, dbConnectTimeout)
 	defer cancelConnect()
-	pool, err := postgres.Connect(connectCtx, cfg.DatabaseURL)
+	pool, err := postgres.Connect(connectCtx, cfg.DatabaseURL, poolSize(cfg.WorkerConcurrency))
 	if err != nil {
 		return fmt.Errorf("connect to postgres: %w", err)
 	}

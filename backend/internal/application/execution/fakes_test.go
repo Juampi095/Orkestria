@@ -165,6 +165,7 @@ type fakeQueue struct {
 	outputs     map[string]json.RawMessage
 	outputsErr  error
 	writeErr    error // lo devuelven Complete, Fail y CancelClaimed
+	completeErr error // solo Complete
 	completions []domain.Completion
 	failures    []domain.Failure
 	cancelled   int
@@ -190,6 +191,9 @@ func (q *fakeQueue) Claim(_ context.Context, _ string, _, leaseUntil time.Time) 
 func (q *fakeQueue) Complete(_ context.Context, _ domain.Claim, done domain.Completion) error {
 	if q.writeErr != nil {
 		return q.writeErr
+	}
+	if q.completeErr != nil {
+		return q.completeErr
 	}
 	q.completions = append(q.completions, done)
 	return nil

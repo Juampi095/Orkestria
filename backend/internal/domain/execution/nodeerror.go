@@ -18,7 +18,9 @@ const (
 )
 
 // NodeError es el error que devuelve la ejecución de un nodo. Code es estable
-// (lo ve el usuario en el historial); Message no lleva secretos ni payloads.
+// (lo ve el usuario en el historial). Message no lleva secretos ni payloads
+// enteros: a lo sumo cita un fragmento acotado del valor que falló (64 bytes),
+// que solo ve el propio workspace.
 type NodeError struct {
 	Kind    ErrorKind `json:"kind"`
 	Code    string    `json:"code"`

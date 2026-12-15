@@ -17,9 +17,9 @@ const (
 	defaultTokenTTL   = 30 * time.Minute
 	defaultMaxSession = 8 * time.Hour
 	// Workers del motor en este proceso (spec §5.4). 0 los apaga (decisión
-	// D1). El tope evita que los workers acaparen el pool de conexiones de
-	// pgx, que por defecto abre max(4, CPUs): cada worker ocupa una conexión
-	// mientras procesa y los requests HTTP también necesitan las suyas.
+	// D1). El pool del API crece para cubrirlos (cmd/api, poolSize); el tope
+	// acota cuántas conexiones abre un solo proceso contra PostgreSQL, que
+	// por defecto acepta 100 en total.
 	defaultWorkerConcurrency = 2
 	maxWorkerConcurrency     = 8
 )
