@@ -168,6 +168,16 @@ type fakeQueue struct {
 	completions []domain.Completion
 	failures    []domain.Failure
 	cancelled   int
+	reaped      struct {
+		now         time.Time
+		maxAttempts int
+		limit       int
+	}
+}
+
+func (q *fakeQueue) RecoverExpiredLeases(_ context.Context, now time.Time, maxAttempts, limit int) (int, error) {
+	q.reaped.now, q.reaped.maxAttempts, q.reaped.limit = now, maxAttempts, limit
+	return 2, q.writeErr
 }
 
 func (q *fakeQueue) Claim(_ context.Context, _ string, _, leaseUntil time.Time) (*domain.Claim, error) {

@@ -31,7 +31,9 @@ Backend — monolito modular con límites hexagonales. Layout actual y direcció
 - `cmd/bootstrap` — crea una cuenta owner con su workspace (no hay registro público en el MVP); la contraseña solo por stdin.
 - `internal/platform/config` — configuración por variables de entorno.
 - `internal/adapters/httpapi` — router, handlers, middleware, ciclo de vida del servidor. Las rutas se declaran en `routes()`; toda ruta nueva va también a `docs/api/openapi.yaml` (si no, falla `TestOpenAPIDocumentsEveryRoute`).
+- `internal/adapters/worker` — runtime del motor: un loop por worker (`WORKER_CONCURRENCY`, 0 lo apaga) que llama a `Engine.ProcessNext` con polling de 1 s, el reaper de leases vencidos y el apagado ordenado. Corre dentro del proceso del API (`cmd/api`), con su ciclo de vida separado.
 - `internal/adapters/postgres` — persistencia y migraciones SQL embebidas (goose, `migrations/NNNNN_*.sql` con Up y Down). `postgres/postgrestest` crea la base temporal de los tests de integración; no importa `postgres` para poder usarse desde sus propios tests sin ciclos.
+- `cmd/api/worker_integration_test.go` — runtime del worker con el wiring real: varios workers sin duplicar nodos y recuperación de un worker caído.
 - `cmd/api/api_integration_test.go` — tests de API de punta a punta con el wiring real (aislamiento entre tenants y autorización, spec §14).
 - `internal/platform/ids` — generación de UUID v4 (stdlib).
 - `internal/domain/workflow` — agregado Workflow (ciclo de vida), versiones inmutables, registry de nodos, validación del grafo y evaluación de ValueExpressions y de los nodos puros (transform, condition). Sin dependencias fuera de la stdlib.

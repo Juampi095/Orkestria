@@ -408,3 +408,20 @@ func TestProcessNextCancelFailure(t *testing.T) {
 		t.Fatalf("err = %v, want ErrLeaseLost", err)
 	}
 }
+
+func TestRecoverExpiredLeases(t *testing.T) {
+	f := newEngineFixture(t, "start", 1)
+	n, err := f.engine.RecoverExpiredLeases(context.Background())
+	if err != nil || n != 2 {
+		t.Fatalf("RecoverExpiredLeases = %d, %v; want 2, nil", n, err)
+	}
+	got := f.queue.reaped
+	if !got.now.Equal(f.now) || got.maxAttempts != domain.DefaultMaxAttempts || got.limit != reapBatch {
+		t.Errorf("queue called with %+v", got)
+	}
+
+	f.queue.writeErr = errBoom
+	if _, err := f.engine.RecoverExpiredLeases(context.Background()); !errors.Is(err, errBoom) {
+		t.Errorf("err = %v, want wrapped %v", err, errBoom)
+	}
+}

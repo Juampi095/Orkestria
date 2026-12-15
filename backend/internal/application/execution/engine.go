@@ -40,6 +40,9 @@ type JobQueue interface {
 	Fail(ctx context.Context, c domain.Claim, f domain.Failure) error
 	CancelClaimed(ctx context.Context, c domain.Claim, now time.Time) error
 	SucceededOutputs(ctx context.Context, executionID string) (map[string]json.RawMessage, error)
+	// RecoverExpiredLeases devuelve a la cola, o falla, hasta limit jobs cuyo
+	// lease venció; devuelve cuántos recuperó.
+	RecoverExpiredLeases(ctx context.Context, now time.Time, maxAttempts, limit int) (int, error)
 }
 
 // EngineDependencies agrupa lo que necesita el motor. WorkerID identifica al
@@ -114,6 +117,20 @@ func (e *Engine) process(ctx context.Context, c domain.Claim, claimedAt time.Tim
 		}
 		return fmt.Errorf("process node %s: %w", c.NodeID, err)
 	}
+}
+
+// reapBatch acota cuántos jobs recupera una pasada del reaper, para que una
+// sola transacción larga no frene al resto de los workers.
+const reapBatch = 100
+
+// RecoverExpiredLeases recupera los jobs de workers que dejaron de responder
+// (spec §5.4, paso 9). Cada recuperación cuenta como un intento (decisión D3).
+func (e *Engine) RecoverExpiredLeases(ctx context.Context) (int, error) {
+	n, err := e.deps.Queue.RecoverExpiredLeases(ctx, e.deps.Now(), domain.DefaultMaxAttempts, reapBatch)
+	if err != nil {
+		return n, fmt.Errorf("recover expired leases: %w", err)
+	}
+	return n, nil
 }
 
 // fail registra el fallo de un intento y decide si se reintenta.
