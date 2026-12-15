@@ -27,9 +27,6 @@ var executionTransitions = map[Status][]Status{
 	StatusCancelRequested: {StatusCancelled},
 }
 
-// CanTransition indica si la ejecución puede pasar de s a to.
-func (s Status) CanTransition(to Status) bool { return slices.Contains(executionTransitions[s], to) }
-
 // Terminal indica si la ejecución terminó y ya no cambia de estado.
 func (s Status) Terminal() bool { return isTerminal(executionTransitions, s) }
 
@@ -53,9 +50,6 @@ var nodeTransitions = map[NodeStatus][]NodeStatus{
 	NodeRetryWait: {NodeRunning, NodeCancelled},
 }
 
-// CanTransition indica si el nodo puede pasar de s a to.
-func (s NodeStatus) CanTransition(to NodeStatus) bool { return slices.Contains(nodeTransitions[s], to) }
-
 // Terminal indica si el nodo terminó.
 func (s NodeStatus) Terminal() bool { return isTerminal(nodeTransitions, s) }
 
@@ -77,9 +71,6 @@ var jobTransitions = map[JobStatus][]JobStatus{
 	JobQueued:  {JobRunning, JobCompleted},
 	JobRunning: {JobCompleted, JobDead, JobQueued},
 }
-
-// CanTransition indica si el job puede pasar de s a to.
-func (s JobStatus) CanTransition(to JobStatus) bool { return slices.Contains(jobTransitions[s], to) }
 
 // Terminal indica si el job ya no se va a procesar.
 func (s JobStatus) Terminal() bool { return isTerminal(jobTransitions, s) }

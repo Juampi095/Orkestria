@@ -272,8 +272,32 @@ func TestEvaluateCondition(t *testing.T) {
 			if err != nil {
 				t.Fatalf("EvaluateCondition: %v", err)
 			}
-			if got != tt.want {
-				t.Errorf("got %v, want %v", got, tt.want)
+			if got.Matched != tt.want {
+				t.Errorf("got %v, want %v", got.Matched, tt.want)
+			}
+		})
+	}
+}
+
+func TestEvaluateConditionOperands(t *testing.T) {
+	out := testOutputs(t)
+	tests := []struct {
+		name   string
+		config json.RawMessage
+		want   map[string]any
+	}{
+		{"binary keeps both resolved", condition(op("trim", lit(`" Ana "`)), "equals", ref("/body/name")),
+			map[string]any{"left": "Ana", "right": "Ana"}},
+		{"unary keeps only left", condition(ref("/body/phone"), "exists", ""), map[string]any{"left": nil}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, err := EvaluateCondition(tt.config, out)
+			if err != nil {
+				t.Fatalf("EvaluateCondition: %v", err)
+			}
+			if !reflect.DeepEqual(got.Operands, tt.want) {
+				t.Errorf("operands = %#v, want %#v", got.Operands, tt.want)
 			}
 		})
 	}

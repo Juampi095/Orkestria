@@ -239,36 +239,55 @@ func EvaluateTransform(config json.RawMessage, out Outputs) (map[string]any, err
 	return result, nil
 }
 
+// ConditionResult es el resultado de un nodo logic.condition. Operands guarda
+// los valores ya resueltos de left y, si el operador lo usa, right: quedan en
+// el historial para ver por qué se eligió una rama.
+type ConditionResult struct {
+	Matched  bool
+	Operands map[string]any
+}
+
 // EvaluateCondition decide la rama de un nodo logic.condition. No convierte
 // tipos: equals compara valores JSON estrictamente (tipos distintos no son
 // iguales) y los operadores de orden solo aceptan números.
-func EvaluateCondition(config json.RawMessage, out Outputs) (bool, error) {
+func EvaluateCondition(config json.RawMessage, out Outputs) (ConditionResult, error) {
 	var c conditionConfig
 	if err := decodeNodeConfig(config, &c); err != nil {
-		return false, err
+		return ConditionResult{}, err
 	}
 	if c.Left == nil {
-		return false, evalError(EvalCodeInvalidConfig, "/left", "left is required")
+		return ConditionResult{}, evalError(EvalCodeInvalidConfig, "/left", "left is required")
 	}
 	left, err := c.Left.Evaluate("/left", out)
 	if err != nil {
-		return false, err
+		return ConditionResult{}, err
 	}
+	operands := map[string]any{"left": left}
 	switch c.Operator {
 	case "exists":
-		return left != nil, nil
+		return ConditionResult{Matched: left != nil, Operands: operands}, nil
 	case "not_exists":
-		return left == nil, nil
+		return ConditionResult{Matched: left == nil, Operands: operands}, nil
 	}
 
 	if c.Right == nil {
-		return false, evalError(EvalCodeInvalidConfig, "/right", "right is required for operator %s", c.Operator)
+		return ConditionResult{}, evalError(EvalCodeInvalidConfig, "/right", "right is required for operator %s", c.Operator)
 	}
 	right, err := c.Right.Evaluate("/right", out)
 	if err != nil {
-		return false, err
+		return ConditionResult{}, err
 	}
-	switch c.Operator {
+	operands["right"] = right
+	matched, err := compareOperands(c.Operator, left, right)
+	if err != nil {
+		return ConditionResult{}, err
+	}
+	return ConditionResult{Matched: matched, Operands: operands}, nil
+}
+
+// compareOperands aplica un operador binario a los dos operandos resueltos.
+func compareOperands(operator string, left, right any) (bool, error) {
+	switch operator {
 	case "equals":
 		return jsonEqual(left, right), nil
 	case "not_equals":
@@ -276,11 +295,11 @@ func EvaluateCondition(config json.RawMessage, out Outputs) (bool, error) {
 	case "contains":
 		return contains(left, right)
 	case "greater_than", "greater_or_equal", "less_than", "less_or_equal":
-		cmp, err := compareNumbers(c.Operator, left, right)
+		cmp, err := compareNumbers(operator, left, right)
 		if err != nil {
 			return false, err
 		}
-		switch c.Operator {
+		switch operator {
 		case "greater_than":
 			return cmp > 0, nil
 		case "greater_or_equal":
@@ -291,7 +310,7 @@ func EvaluateCondition(config json.RawMessage, out Outputs) (bool, error) {
 			return cmp <= 0, nil
 		}
 	default:
-		return false, evalError(EvalCodeInvalidConfig, "/operator", "unknown operator %q", c.Operator)
+		return false, evalError(EvalCodeInvalidConfig, "/operator", "unknown operator %q", operator)
 	}
 }
 

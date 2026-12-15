@@ -222,3 +222,43 @@ func TestValidationErrorMessage(t *testing.T) {
 		t.Errorf("Error() = %q, want %q", got, want)
 	}
 }
+
+func TestDefinitionNavigation(t *testing.T) {
+	d := leadDefinition(t)
+
+	trigger, ok := d.Trigger()
+	if !ok || trigger.ID != "trigger_01" {
+		t.Errorf("Trigger() = %q, %v; want trigger_01", trigger.ID, ok)
+	}
+	if n, ok := d.Node("cond_01"); !ok || n.Type != NodeLogicCondition {
+		t.Errorf("Node(cond_01) = %+v, %v", n, ok)
+	}
+	if _, ok := d.Node("missing"); ok {
+		t.Error("Node(missing) found a node")
+	}
+
+	successors := []struct {
+		source string
+		port   Port
+		want   string // vacío: sin edge
+	}{
+		{"trigger_01", PortNext, "classify_01"},
+		{"cond_01", PortTrue, "http_01"},
+		{"cond_01", PortFalse, "transform_01"},
+		{"cond_01", PortNext, ""},
+		{"transform_01", PortNext, ""},
+	}
+	for _, s := range successors {
+		got := ""
+		if n, ok := d.Successor(s.source, s.port); ok {
+			got = n.ID
+		}
+		if got != s.want {
+			t.Errorf("Successor(%s, %s) = %q, want %q", s.source, s.port, got, s.want)
+		}
+	}
+
+	if _, ok := (Definition{Nodes: []Node{newNode("t", NodeDataTransform, literalTransformConfig)}}).Trigger(); ok {
+		t.Error("a draft without trigger reported one")
+	}
+}

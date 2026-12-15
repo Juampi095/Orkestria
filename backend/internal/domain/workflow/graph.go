@@ -49,7 +49,7 @@ func newGraph(d Definition) graph {
 	}
 	for i, n := range d.Nodes {
 		g.nodeIndex[n.ID] = i
-		if nodeSpecs[n.Type].trigger {
+		if n.Type.IsTrigger() {
 			g.triggers = append(g.triggers, i)
 		}
 	}
@@ -93,7 +93,7 @@ func (g graph) edgeProblems() []Problem {
 		}
 		usedPorts[key] = true
 
-		if target := g.def.Nodes[g.nodeIndex[e.TargetNodeID]]; nodeSpecs[target.Type].trigger {
+		if target := g.def.Nodes[g.nodeIndex[e.TargetNodeID]]; target.Type.IsTrigger() {
 			ps.add(CodeTriggerIncomingEdge, path+"/target_node_id", "trigger node %q cannot have incoming edges", e.TargetNodeID)
 			continue
 		}

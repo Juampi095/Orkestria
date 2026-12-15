@@ -6,82 +6,31 @@ import (
 	"time"
 )
 
-// transitionTable recorre todos los pares (desde, hacia) y compara con el
-// conjunto permitido, así una transición agregada por error también falla.
-func transitionTable[S ~string](t *testing.T, all []S, allowed map[string]bool, can func(from, to S) bool) {
+// assertTerminal compara Terminal() de cada estado con el conjunto esperado.
+// Las transiciones las hace cumplir el repositorio en SQL; acá solo se prueba
+// qué estados son finales, que es lo que consume la aplicación.
+func assertTerminal[S ~string](t *testing.T, all []S, terminal map[S]bool, isTerminal func(S) bool) {
 	t.Helper()
-	for _, from := range all {
-		for _, to := range all {
-			key := fmt.Sprintf("%s->%s", from, to)
-			if got := can(from, to); got != allowed[key] {
-				t.Errorf("%s: got %v, want %v", key, got, allowed[key])
-			}
+	for _, s := range all {
+		if got := isTerminal(s); got != terminal[s] {
+			t.Errorf("%s.Terminal() = %v, want %v", s, got, terminal[s])
 		}
 	}
 }
 
-func TestExecutionTransitions(t *testing.T) {
-	all := []Status{StatusQueued, StatusRunning, StatusCancelRequested, StatusSucceeded, StatusFailed, StatusCancelled}
-	allowed := map[string]bool{
-		"QUEUED->RUNNING":             true,
-		"QUEUED->CANCELLED":           true,
-		"RUNNING->SUCCEEDED":          true,
-		"RUNNING->FAILED":             true,
-		"RUNNING->CANCEL_REQUESTED":   true,
-		"CANCEL_REQUESTED->CANCELLED": true,
-	}
-	transitionTable(t, all, allowed, func(from, to Status) bool { return from.CanTransition(to) })
-
-	terminal := map[Status]bool{StatusSucceeded: true, StatusFailed: true, StatusCancelled: true}
-	for _, s := range all {
-		if s.Terminal() != terminal[s] {
-			t.Errorf("%s.Terminal() = %v", s, s.Terminal())
-		}
-	}
-	if Status("BOGUS").Terminal() {
-		t.Error("an unknown status must not be terminal")
-	}
-}
-
-func TestNodeTransitions(t *testing.T) {
-	all := []NodeStatus{NodeQueued, NodeRunning, NodeRetryWait, NodeSucceeded, NodeFailed, NodeCancelled}
-	allowed := map[string]bool{
-		"QUEUED->RUNNING":       true,
-		"QUEUED->CANCELLED":     true,
-		"RUNNING->SUCCEEDED":    true,
-		"RUNNING->FAILED":       true,
-		"RUNNING->RETRY_WAIT":   true,
-		"RUNNING->CANCELLED":    true,
-		"RETRY_WAIT->RUNNING":   true,
-		"RETRY_WAIT->CANCELLED": true,
-	}
-	transitionTable(t, all, allowed, func(from, to NodeStatus) bool { return from.CanTransition(to) })
-
-	terminal := map[NodeStatus]bool{NodeSucceeded: true, NodeFailed: true, NodeCancelled: true}
-	for _, s := range all {
-		if s.Terminal() != terminal[s] {
-			t.Errorf("%s.Terminal() = %v", s, s.Terminal())
-		}
-	}
-}
-
-func TestJobTransitions(t *testing.T) {
-	all := []JobStatus{JobQueued, JobRunning, JobCompleted, JobDead}
-	allowed := map[string]bool{
-		"QUEUED->RUNNING":    true,
-		"QUEUED->COMPLETED":  true,
-		"RUNNING->COMPLETED": true,
-		"RUNNING->DEAD":      true,
-		"RUNNING->QUEUED":    true,
-	}
-	transitionTable(t, all, allowed, func(from, to JobStatus) bool { return from.CanTransition(to) })
-
-	terminal := map[JobStatus]bool{JobCompleted: true, JobDead: true}
-	for _, s := range all {
-		if s.Terminal() != terminal[s] {
-			t.Errorf("%s.Terminal() = %v", s, s.Terminal())
-		}
-	}
+func TestTerminalStatuses(t *testing.T) {
+	assertTerminal(t,
+		[]Status{StatusQueued, StatusRunning, StatusCancelRequested, StatusSucceeded, StatusFailed, StatusCancelled, "BOGUS"},
+		map[Status]bool{StatusSucceeded: true, StatusFailed: true, StatusCancelled: true},
+		Status.Terminal)
+	assertTerminal(t,
+		[]NodeStatus{NodeQueued, NodeRunning, NodeRetryWait, NodeSucceeded, NodeFailed, NodeCancelled, "BOGUS"},
+		map[NodeStatus]bool{NodeSucceeded: true, NodeFailed: true, NodeCancelled: true},
+		NodeStatus.Terminal)
+	assertTerminal(t,
+		[]JobStatus{JobQueued, JobRunning, JobCompleted, JobDead, "BOGUS"},
+		map[JobStatus]bool{JobCompleted: true, JobDead: true},
+		JobStatus.Terminal)
 }
 
 func TestShouldRetry(t *testing.T) {
