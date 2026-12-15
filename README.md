@@ -55,15 +55,18 @@ orkestria/
 │   ├── cmd/api/                      # API entry point and wiring
 │   ├── cmd/migrate/                  # Schema migration command (up, down, status)
 │   ├── cmd/bootstrap/                # Creates an owner account with its workspace
-│   ├── internal/domain/workflow/     # Workflow lifecycle, versions, graph validation
+│   ├── internal/domain/workflow/     # Workflow lifecycle, versions, graph validation, expression evaluation
+│   ├── internal/domain/execution/    # Execution, node and job states; node errors and retry policy
 │   ├── internal/domain/identity/     # Users, workspaces, roles and permissions
 │   ├── internal/application/authoring/ # Workflow authoring use cases and authorization
 │   ├── internal/application/auth/    # Login, token renewal, current user, owner bootstrap
+│   ├── internal/application/execution/ # Execution use cases and the node processing engine
 │   ├── internal/adapters/security/   # Argon2id password hashing and JWT signing
 │   ├── internal/platform/ids/        # UUID generation
 │   ├── internal/platform/config/     # Environment configuration
 │   ├── internal/adapters/httpapi/    # HTTP router, handlers, middleware, server lifecycle
-│   ├── internal/adapters/postgres/   # PostgreSQL connection, migrations and repositories
+│   ├── internal/adapters/postgres/   # PostgreSQL connection, migrations, repositories and the durable job queue
+│   ├── internal/adapters/worker/     # Execution worker runtime: job loops, lease reaper, graceful shutdown
 │   └── Dockerfile
 ├── frontend/                         # React + Vite + TypeScript app
 │   └── src/app/
@@ -214,7 +217,8 @@ Schema changes are versioned SQL files in `backend/internal/adapters/postgres/mi
 | `DATABASE_URL` | — (required) | PostgreSQL connection string for the API. Never logged. |
 | `HTTP_ADDR` | `:8080` | API listen address |
 | `LOG_LEVEL` | `info` | `debug`, `info`, `warn` or `error` (JSON logs) |
-| `SHUTDOWN_TIMEOUT` | `10s` | Grace period for in-flight requests on shutdown |
+| `SHUTDOWN_TIMEOUT` | `10s` | Grace period for in-flight requests and execution jobs on shutdown |
+| `WORKER_CONCURRENCY` | `2` | Execution workers inside the API process (0–8). `0` turns the worker off, for example to run API-only instances |
 | `JWT_SIGNING_KEY` | — (required by the API) | HMAC key that signs access tokens; at least 32 random bytes. Never logged. Not needed by `migrate` or `bootstrap` |
 | `AUTH_TOKEN_TTL` | `30m` | Lifetime of each access token |
 | `AUTH_MAX_SESSION` | `8h` | Maximum time since login; after it, renewing fails and the user must log in again |

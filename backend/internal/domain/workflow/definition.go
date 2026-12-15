@@ -212,6 +212,39 @@ func (d Definition) clone() Definition {
 	return c
 }
 
+// IsTrigger indica si el tipo de nodo inicia ejecuciones.
+func (t NodeType) IsTrigger() bool { return nodeSpecs[t].trigger }
+
+// Trigger devuelve el nodo que inicia la ejecución. Una versión publicada
+// tiene exactamente uno; en un borrador puede faltar (ok = false).
+func (d Definition) Trigger() (Node, bool) {
+	i := slices.IndexFunc(d.Nodes, func(n Node) bool { return n.Type.IsTrigger() })
+	if i < 0 {
+		return Node{}, false
+	}
+	return d.Nodes[i], true
+}
+
+// Node devuelve el nodo con ese id.
+func (d Definition) Node(id string) (Node, bool) {
+	i := slices.IndexFunc(d.Nodes, func(n Node) bool { return n.ID == id })
+	if i < 0 {
+		return Node{}, false
+	}
+	return d.Nodes[i], true
+}
+
+// Successor devuelve el nodo conectado al puerto port de sourceID. En una
+// versión publicada cada puerto tiene a lo sumo una edge; sin edge la rama
+// termina (ok = false).
+func (d Definition) Successor(sourceID string, port Port) (Node, bool) {
+	i := slices.IndexFunc(d.Edges, func(e Edge) bool { return e.SourceNodeID == sourceID && e.SourcePort == port })
+	if i < 0 {
+		return Node{}, false
+	}
+	return d.Node(d.Edges[i].TargetNodeID)
+}
+
 func validElementID(id string) bool {
 	if id == "" || len(id) > maxElementIDLength {
 		return false

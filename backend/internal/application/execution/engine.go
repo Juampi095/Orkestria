@@ -1,0 +1,324 @@
+package execution
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"time"
+
+	domain "github.com/Juampi095/Orkestria/backend/internal/domain/execution"
+	"github.com/Juampi095/Orkestria/backend/internal/domain/workflow"
+)
+
+// Límites del motor (spec §5.6 y decisión D2).
+const (
+	// LeaseDuration es cuánto tiempo un worker es dueño del job que tomó. Es
+	// fijo y sin heartbeat: ningún nodo tarda más de 30 s.
+	LeaseDuration = 60 * time.Second
+	// MaxRuntime es la duración máxima de una ejecución, contada desde que un
+	// worker tomó su trigger (el tiempo en cola antes de empezar no cuenta).
+	MaxRuntime = 10 * time.Minute
+)
+
+// Códigos de error que produce el motor; quedan en el historial del nodo.
+const (
+	CodeExecutionTimeout      = "execution_timeout"
+	CodeUnsupportedNode       = "unsupported_node"
+	CodeInternalError         = "internal_error"
+	CodeInvalidDefinition     = "invalid_definition"
+	CodeInvalidTriggerPayload = "invalid_trigger_payload"
+)
+
+// JobQueue es la cola durable de jobs vista desde el motor. Las escrituras
+// sobre un job tomado devuelven domain.ErrLeaseLost si el worker ya no es su
+// dueño.
+type JobQueue interface {
+	// Claim devuelve nil si no hay trabajo disponible.
+	Claim(ctx context.Context, workerID string, now, leaseUntil time.Time) (*domain.Claim, error)
+	Complete(ctx context.Context, c domain.Claim, done domain.Completion) error
+	Fail(ctx context.Context, c domain.Claim, f domain.Failure) error
+	CancelClaimed(ctx context.Context, c domain.Claim, now time.Time) error
+	SucceededOutputs(ctx context.Context, executionID string) (map[string]json.RawMessage, error)
+	// RecoverExpiredLeases devuelve a la cola, o falla, hasta limit jobs cuyo
+	// lease venció; devuelve cuántos recuperó.
+	RecoverExpiredLeases(ctx context.Context, now time.Time, maxAttempts, limit int) (int, error)
+}
+
+// EngineDependencies agrupa lo que necesita el motor. WorkerID identifica al
+// worker en los leases; Now y Jitter se inyectan para tests deterministas
+// (Jitter devuelve un valor en [0, 1)).
+type EngineDependencies struct {
+	Queue    JobQueue
+	Versions VersionReader
+	WorkerID string
+	Now      func() time.Time
+	Jitter   func() float64
+}
+
+// Engine procesa los nodos de la cola, de a un job por llamada (spec §5.4).
+// No guarda estado entre llamadas: varios Engine con distinto WorkerID pueden
+// trabajar en paralelo sobre la misma cola.
+type Engine struct {
+	deps EngineDependencies
+}
+
+func NewEngine(deps EngineDependencies) *Engine {
+	return &Engine{deps: deps}
+}
+
+// ProcessNext toma un job y procesa su nodo. Devuelve false si no había
+// trabajo. Un error con true indica que el job se tomó pero algo falló al
+// procesarlo o al registrar el resultado (por ejemplo domain.ErrLeaseLost):
+// el job no se pierde, porque el reaper lo recupera cuando vence el lease.
+func (e *Engine) ProcessNext(ctx context.Context) (bool, error) {
+	now := e.deps.Now()
+	claim, err := e.deps.Queue.Claim(ctx, e.deps.WorkerID, now, now.Add(LeaseDuration))
+	if err != nil {
+		return false, fmt.Errorf("claim job: %w", err)
+	}
+	if claim == nil {
+		return false, nil
+	}
+	return true, e.process(ctx, *claim, now)
+}
+
+func (e *Engine) process(ctx context.Context, c domain.Claim, claimedAt time.Time) error {
+	if c.Execution.Status == domain.StatusCancelRequested {
+		// La cancelación se pidió mientras el nodo esperaba: no se ejecuta.
+		if err := e.deps.Queue.CancelClaimed(ctx, c, e.deps.Now()); err != nil {
+			return fmt.Errorf("cancel node %s: %w", c.NodeID, err)
+		}
+		return nil
+	}
+	if started := c.Execution.StartedAt; started != nil && claimedAt.Sub(*started) >= MaxRuntime {
+		return e.fail(ctx, c, nil, domain.PermanentError(CodeExecutionTimeout,
+			"the execution exceeded its maximum runtime of %s", MaxRuntime))
+	}
+
+	s, err := e.run(ctx, c)
+	var nodeErr *domain.NodeError
+	switch {
+	case err == nil:
+		done := domain.Completion{Input: s.input, Output: s.output, Next: s.next, Now: e.deps.Now()}
+		err := e.deps.Queue.Complete(ctx, c, done)
+		switch {
+		case err == nil:
+			return nil
+		case errors.Is(err, domain.ErrLeaseLost):
+			return fmt.Errorf("complete node %s: %w", c.NodeID, err)
+		default:
+			// No se pudo guardar el resultado: se registra como fallo en vez de
+			// dejar el job trabado hasta que venza el lease.
+			return e.failInternal(ctx, c, fmt.Errorf("complete node %s: %w", c.NodeID, err))
+		}
+	case errors.As(err, &nodeErr):
+		return e.fail(ctx, c, s.input, nodeErr)
+	default:
+		return e.failInternal(ctx, c, fmt.Errorf("process node %s: %w", c.NodeID, err))
+	}
+}
+
+// failInternal registra una falla de infraestructura, no del nodo: se
+// reintenta con el backoff normal. El detalle no va al historial (lo ve el
+// usuario); vuelve al llamador para que lo registre en los logs.
+func (e *Engine) failInternal(ctx context.Context, c domain.Claim, cause error) error {
+	internal := domain.RetryableError(CodeInternalError, "the engine could not process this node")
+	if failErr := e.fail(ctx, c, nil, internal); failErr != nil {
+		return errors.Join(cause, failErr)
+	}
+	return cause
+}
+
+// reapBatch acota cuántos jobs recupera una pasada del reaper, para que una
+// sola transacción larga no frene al resto de los workers.
+const reapBatch = 100
+
+// RecoverExpiredLeases recupera los jobs de workers que dejaron de responder
+// (spec §5.4, paso 9). Cada recuperación cuenta como un intento (decisión D3).
+func (e *Engine) RecoverExpiredLeases(ctx context.Context) (int, error) {
+	n, err := e.deps.Queue.RecoverExpiredLeases(ctx, e.deps.Now(), domain.DefaultMaxAttempts, reapBatch)
+	if err != nil {
+		return n, fmt.Errorf("recover expired leases: %w", err)
+	}
+	return n, nil
+}
+
+// fail registra el fallo de un intento y decide si se reintenta.
+func (e *Engine) fail(ctx context.Context, c domain.Claim, input json.RawMessage, nodeErr *domain.NodeError) error {
+	f := domain.Failure{Input: input, Error: nodeErr, Now: e.deps.Now()}
+	if domain.ShouldRetry(nodeErr, c.Attempt, domain.DefaultMaxAttempts) {
+		retryAt := f.Now.Add(domain.RetryDelay(c.Attempt, e.deps.Jitter()))
+		f.RetryAt = &retryAt
+	}
+	if err := e.deps.Queue.Fail(ctx, c, f); err != nil {
+		return fmt.Errorf("record failure of node %s: %w", c.NodeID, err)
+	}
+	return nil
+}
+
+// step es el resultado de ejecutar un nodo. input nil se guarda como {}.
+type step struct {
+	input  json.RawMessage
+	output json.RawMessage
+	next   *domain.NextNode
+}
+
+// run ejecuta el nodo del job y elige el nodo siguiente. Devuelve un
+// *domain.NodeError si falló el nodo, u otro error si falló la infraestructura.
+func (e *Engine) run(ctx context.Context, c domain.Claim) (step, error) {
+	x := c.Execution
+	version, err := e.deps.Versions.GetVersion(ctx, x.WorkspaceID, x.WorkflowID, x.WorkflowVersionID)
+	if err != nil {
+		return step{}, fmt.Errorf("read workflow version: %w", err)
+	}
+	def := version.Definition()
+	node, ok := def.Node(c.NodeID)
+	if !ok {
+		return step{}, domain.PermanentError(CodeInvalidDefinition, "node %q is not in the workflow version", c.NodeID)
+	}
+
+	r, err := e.runNode(ctx, x, node)
+	if err != nil {
+		return step{}, err
+	}
+	s := step{}
+	if s.input, err = encode(r.input); err != nil {
+		return step{}, err
+	}
+	if s.output, err = encode(r.output); err != nil {
+		return step{}, err
+	}
+	if next, ok := def.Successor(node.ID, r.port); ok {
+		s.next = &domain.NextNode{NodeID: next.ID, NodeType: string(next.Type)}
+	}
+	return s, nil
+}
+
+// nodeResult es lo que devuelve un runner: las entradas resueltas que vale la
+// pena guardar (nil si ninguna), la salida y el puerto elegido.
+type nodeResult struct {
+	input  any
+	output any
+	port   workflow.Port
+}
+
+// runNode elige el runner según el tipo de nodo.
+func (e *Engine) runNode(ctx context.Context, x domain.Execution, node workflow.Node) (nodeResult, error) {
+	switch node.Type {
+	case workflow.NodeTriggerManual:
+		return nodeResult{output: manualTriggerOutput(x), port: workflow.PortNext}, nil
+	case workflow.NodeTriggerWebhook:
+		output, err := webhookTriggerOutput(x)
+		if err != nil {
+			return nodeResult{}, err
+		}
+		return nodeResult{output: output, port: workflow.PortNext}, nil
+	case workflow.NodeDataTransform:
+		out, err := e.outputs(ctx, x.ID)
+		if err != nil {
+			return nodeResult{}, err
+		}
+		fields, err := workflow.EvaluateTransform(node.Config, out)
+		if err != nil {
+			return nodeResult{}, evaluationFailure(err)
+		}
+		// La salida ya son los valores resueltos: no se repiten como entrada.
+		return nodeResult{output: fields, port: workflow.PortNext}, nil
+	case workflow.NodeLogicCondition:
+		out, err := e.outputs(ctx, x.ID)
+		if err != nil {
+			return nodeResult{}, err
+		}
+		result, err := workflow.EvaluateCondition(node.Config, out)
+		if err != nil {
+			return nodeResult{}, evaluationFailure(err)
+		}
+		port := workflow.PortFalse
+		if result.Matched {
+			port = workflow.PortTrue
+		}
+		return nodeResult{input: result.Operands, output: map[string]any{"matched": result.Matched}, port: port}, nil
+	default:
+		// action.http y ai.* llegan en M3 y M4. Mientras tanto, una versión
+		// publicada que los use falla en ese nodo, sin reintentos.
+		return nodeResult{}, domain.PermanentError(CodeUnsupportedNode, "node type %s cannot run yet", node.Type)
+	}
+}
+
+// outputs lee y decodifica las salidas de los nodos que ya terminaron bien.
+// Como cada ejecución sigue un único camino del grafo, son todas ancestros
+// del nodo actual.
+func (e *Engine) outputs(ctx context.Context, executionID string) (workflow.Outputs, error) {
+	raw, err := e.deps.Queue.SucceededOutputs(ctx, executionID)
+	if err != nil {
+		return nil, err
+	}
+	out := make(workflow.Outputs, len(raw))
+	for nodeID, data := range raw {
+		v, err := workflow.DecodeValue(data)
+		if err != nil {
+			return nil, fmt.Errorf("decode output of node %s: %w", nodeID, err)
+		}
+		out[nodeID] = v
+	}
+	return out, nil
+}
+
+// evaluationFailure convierte un error de evaluación (siempre permanente: la
+// misma config con las mismas entradas falla igual) en el error del nodo.
+func evaluationFailure(err error) error {
+	var evalErr *workflow.EvaluationError
+	if errors.As(err, &evalErr) {
+		return domain.PermanentError(evalErr.Code, "%s", evalErr.Error())
+	}
+	return err
+}
+
+// receivedAt es el instante en que se aceptó el trigger, en RFC 3339.
+func receivedAt(x domain.Execution) string {
+	return x.CreatedAt.UTC().Format(time.RFC3339Nano)
+}
+
+// manualTriggerOutput arma la salida de trigger.manual (spec §4.2).
+func manualTriggerOutput(x domain.Execution) map[string]any {
+	return map[string]any{
+		"payload":      x.TriggerPayload,
+		"trigger_type": string(domain.TriggerManual),
+		"received_at":  receivedAt(x),
+	}
+}
+
+// webhookRequest es lo que se guarda como trigger_payload de una ejecución
+// creada por un webhook: el request ya filtrado (decisión D8).
+type webhookRequest struct {
+	Body    json.RawMessage `json:"body"`
+	Query   json.RawMessage `json:"query"`
+	Headers json.RawMessage `json:"headers"`
+}
+
+// webhookTriggerOutput arma la salida de trigger.webhook (spec §4.3).
+func webhookTriggerOutput(x domain.Execution) (map[string]any, error) {
+	var req webhookRequest
+	if err := json.Unmarshal(x.TriggerPayload, &req); err != nil {
+		return nil, domain.PermanentError(CodeInvalidTriggerPayload, "the stored webhook request is not a JSON object")
+	}
+	return map[string]any{
+		"body":        req.Body,
+		"query":       req.Query,
+		"headers":     req.Headers,
+		"received_at": receivedAt(x),
+	}, nil
+}
+
+// encode serializa una entrada o salida; nil queda como nil.
+func encode(v any) (json.RawMessage, error) {
+	if v == nil {
+		return nil, nil
+	}
+	data, err := json.Marshal(v)
+	if err != nil {
+		return nil, fmt.Errorf("encode node data: %w", err)
+	}
+	return data, nil
+}

@@ -12,7 +12,10 @@ import (
 	"github.com/Juampi095/Orkestria/backend/internal/adapters/postgres/postgrestest"
 )
 
-var schemaTables = []string{"users", "workspaces", "workspace_members", "workflows", "workflow_versions"}
+var schemaTables = []string{
+	"users", "workspaces", "workspace_members", "workflows", "workflow_versions",
+	"workflow_webhook_endpoints", "workflow_executions", "node_executions", "execution_jobs", "execution_events",
+}
 
 // migratedTestDatabase devuelve una base temporal con todas las migraciones aplicadas.
 func migratedTestDatabase(t *testing.T) *pgxpool.Pool {
@@ -130,11 +133,7 @@ func TestSchemaConstraints(t *testing.T) {
 		}
 	}
 
-	tests := []struct {
-		name         string
-		stmt         string
-		wantSQLState string // vacío: el statement debe funcionar
-	}{
+	assertStatements(t, pool, []constraintCase{
 		{
 			name:         "email must be normalized",
 			stmt:         `INSERT INTO users (email, password_hash) VALUES ('Bob@Example.com ', 'x')`,
@@ -204,8 +203,21 @@ func TestSchemaConstraints(t *testing.T) {
 			name: "an archived draft has no published version",
 			stmt: `UPDATE workflows SET status = 'ARCHIVED' WHERE id = '` + workflowB + `'`,
 		},
-	}
+	})
+}
 
+// constraintCase es un statement y el SQLSTATE que debe producir.
+type constraintCase struct {
+	name         string
+	stmt         string
+	wantSQLState string // vacío: el statement debe funcionar
+}
+
+// assertStatements ejecuta los casos en orden: los que deben funcionar pueden
+// preparar el estado de los siguientes.
+func assertStatements(t *testing.T, pool *pgxpool.Pool, tests []constraintCase) {
+	t.Helper()
+	ctx := context.Background()
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			_, err := pool.Exec(ctx, tt.stmt)

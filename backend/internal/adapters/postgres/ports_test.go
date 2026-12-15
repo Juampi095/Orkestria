@@ -3,6 +3,7 @@ package postgres
 import (
 	"github.com/Juampi095/Orkestria/backend/internal/application/auth"
 	"github.com/Juampi095/Orkestria/backend/internal/application/authoring"
+	"github.com/Juampi095/Orkestria/backend/internal/application/execution"
 )
 
 // Verificación en compilación: los repositorios cumplen los puertos que
@@ -13,4 +14,8 @@ var (
 	_ authoring.MembershipReader = (*MembershipRepository)(nil)
 	_ auth.UserStore             = (*UserRepository)(nil)
 	_ auth.OwnerStore            = (*UserRepository)(nil)
+	_ execution.ExecutionStore   = (*ExecutionRepository)(nil)
+	_ execution.JobQueue         = (*ExecutionRepository)(nil)
+	_ execution.WorkflowReader   = (*WorkflowRepository)(nil)
+	_ execution.MembershipReader = (*MembershipRepository)(nil)
 )
