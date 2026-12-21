@@ -234,6 +234,14 @@ func TestAPIWebhookEndToEnd(t *testing.T) {
 		env.hook(creds.PublicID+"?k=%00", creds.Secret, "", `{}`).expect(http.StatusBadRequest, "bad_request")
 		env.hook(creds.PublicID, creds.Secret, strings.Repeat("k", 256), `{}`).expect(http.StatusBadRequest, "invalid_idempotency_key")
 		env.do(http.MethodPost, base+"/executions", env.ownerA.token, env.workspaceA, `{"payload": "\u0000"}`).expect(http.StatusBadRequest, "invalid_json")
+		// encoding/json acepta estos dos, jsonb no.
+		for _, body := range []string{`{"x": 1e1000000}`, `{"x": -1e-1000000}`, `{"a": "\ud800"}`, `{"a": "\udc00x"}`} {
+			env.hook(creds.PublicID, creds.Secret, "", body).expect(http.StatusBadRequest, "invalid_json")
+			env.do(http.MethodPost, base+"/executions", env.ownerA.token, env.workspaceA, `{"payload": `+body+`}`).
+				expect(http.StatusBadRequest, "invalid_json")
+		}
+		// Los bordes de lo aceptado sí entran en jsonb.
+		env.hook(creds.PublicID, creds.Secret, "edges", `{"e": "\ud83d\ude00", "n": [9.99e999, -1e-1000]}`).expect(http.StatusAccepted)
 	})
 
 	t.Run("the trigger must match", func(t *testing.T) {

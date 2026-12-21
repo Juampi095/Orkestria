@@ -192,6 +192,15 @@ func TestStartExecutionEndpoint(t *testing.T) {
 		{"NUL in a value", `{"payload": {"name": "a\u0000b"}}`, http.StatusBadRequest, codeInvalidJSON},
 		{"NUL in a key", `{"payload": {"a\u0000": 1}}`, http.StatusBadRequest, codeInvalidJSON},
 		{"invalid UTF-8", "{\"payload\": \"\xff\xfe\"}", http.StatusBadRequest, codeInvalidJSON},
+		{"a number too large for Postgres", `{"payload": {"x": 1e1000000}}`, http.StatusBadRequest, codeInvalidJSON},
+		{"a number above the supported range", `{"payload": [1e1000]}`, http.StatusBadRequest, codeInvalidJSON},
+		{"a number below the supported range", `{"payload": -1e-1001}`, http.StatusBadRequest, codeInvalidJSON},
+		{"a number longer than 100 characters", `{"payload": 1` + strings.Repeat("0", 100) + `}`, http.StatusBadRequest, codeInvalidJSON},
+		{"a lone high surrogate", `{"payload": "\ud800"}`, http.StatusBadRequest, codeInvalidJSON},
+		{"a high surrogate before another escape", `{"payload": "\ud800\n"}`, http.StatusBadRequest, codeInvalidJSON},
+		{"a high surrogate before an escaped backslash", `{"payload": "\uD800\\u0041"}`, http.StatusBadRequest, codeInvalidJSON},
+		{"two high surrogates", `{"payload": "\ud800\ud800"}`, http.StatusBadRequest, codeInvalidJSON},
+		{"a lone low surrogate in a key", `{"payload": {"\udc00x": 1}}`, http.StatusBadRequest, codeInvalidJSON},
 		{"too large", `{"payload": "` + strings.Repeat("x", maxExecutionBodyBytes) + `"}`, http.StatusRequestEntityTooLarge, codeBodyTooLarge},
 	}
 	for _, tt := range rejected {
@@ -204,13 +213,22 @@ func TestStartExecutionEndpoint(t *testing.T) {
 		})
 	}
 
-	t.Run("a text that only looks like an escaped NUL is accepted", func(t *testing.T) {
-		f := &fakeExecutions{execution: domain.Execution{ID: testExecutionID}}
-		rec := serve(newExecutionRouter(f, nil), workflowRequest(http.MethodPost, path, `{"payload": "\\u0000"}`))
-		if rec.Code != http.StatusAccepted {
-			t.Errorf("status = %d, want 202 (body %s)", rec.Code, rec.Body.String())
-		}
-	})
+	accepted := []struct{ name, payload string }{
+		{"a text that only looks like an escaped NUL", `"\\u0000"`},
+		{"a text that only looks like a surrogate escape", `"\\ud800"`},
+		{"a surrogate pair", `"\ud83d\ude00 \uD83D\uDE00"`},
+		{"an escaped emoji next to other escapes", `{"k\"": "\t\ud83d\ude00\\"}`},
+		{"numbers at the edges of the range", `[0, -0.0, 9.99e999, -1e-1000, 1` + strings.Repeat("0", 99) + `]`},
+	}
+	for _, tt := range accepted {
+		t.Run("accepts "+tt.name, func(t *testing.T) {
+			f := &fakeExecutions{execution: domain.Execution{ID: testExecutionID}}
+			rec := serve(newExecutionRouter(f, nil), workflowRequest(http.MethodPost, path, `{"payload": `+tt.payload+`}`))
+			if rec.Code != http.StatusAccepted {
+				t.Errorf("status = %d, want 202 (body %s)", rec.Code, rec.Body.String())
+			}
+		})
+	}
 }
 
 func TestListExecutionsEndpoint(t *testing.T) {

@@ -139,6 +139,8 @@ func TestWebhookTriggerRejectsInvalidRequests(t *testing.T) {
 		{"two JSON values", "", `{} {}`, [2]string{}, http.StatusBadRequest, codeInvalidJSON},
 		{"NUL in the body", "", `{"a": "\u0000"}`, [2]string{}, http.StatusBadRequest, codeInvalidJSON},
 		{"invalid UTF-8 in the body", "", "\"\xff\"", [2]string{}, http.StatusBadRequest, codeInvalidJSON},
+		{"number Postgres cannot store", "", `{"x": 1e1000000}`, [2]string{}, http.StatusBadRequest, codeInvalidJSON},
+		{"unpaired surrogate escape", "", `["\udfff"]`, [2]string{}, http.StatusBadRequest, codeInvalidJSON},
 		{"body too large", "", `"` + strings.Repeat("x", maxWebhookBodyBytes) + `"`, [2]string{}, http.StatusRequestEntityTooLarge, codeBodyTooLarge},
 		{"too many query parameters", "?" + strings.Join(manyKeys, "&"), `{}`, [2]string{}, http.StatusBadRequest, codeBadRequest},
 		{"long query key", "?" + long + "=v", `{}`, [2]string{}, http.StatusBadRequest, codeBadRequest},
