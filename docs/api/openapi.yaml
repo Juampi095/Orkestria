@@ -371,8 +371,9 @@ paths:
         required: true
         description: |
           At most 256 KiB. Text must be valid UTF-8 without NUL characters or unpaired
-          surrogate escapes; numbers at most 100 characters with a magnitude of zero or
-          from 1e-1000 to 1e1000 (`400 invalid_json`).
+          surrogate escapes; numbers at most 100 characters, with an exponent from -1100
+          to 1100 and a magnitude of zero or from 1e-1000 up to (not including) 1e1000
+          (`400 invalid_json`).
         content:
           application/json:
             schema:

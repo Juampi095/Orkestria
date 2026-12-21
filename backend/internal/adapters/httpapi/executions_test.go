@@ -195,6 +195,8 @@ func TestStartExecutionEndpoint(t *testing.T) {
 		{"a number too large for Postgres", `{"payload": {"x": 1e1000000}}`, http.StatusBadRequest, codeInvalidJSON},
 		{"a number above the supported range", `{"payload": [1e1000]}`, http.StatusBadRequest, codeInvalidJSON},
 		{"a number below the supported range", `{"payload": -1e-1001}`, http.StatusBadRequest, codeInvalidJSON},
+		{"a zero with a huge negative exponent", `{"payload": {"x": 0e-16383}}`, http.StatusBadRequest, codeInvalidJSON},
+		{"a zero with an exponent Postgres cannot store", `{"payload": [0e-20000]}`, http.StatusBadRequest, codeInvalidJSON},
 		{"a number longer than 100 characters", `{"payload": 1` + strings.Repeat("0", 100) + `}`, http.StatusBadRequest, codeInvalidJSON},
 		{"a lone high surrogate", `{"payload": "\ud800"}`, http.StatusBadRequest, codeInvalidJSON},
 		{"a high surrogate before another escape", `{"payload": "\ud800\n"}`, http.StatusBadRequest, codeInvalidJSON},

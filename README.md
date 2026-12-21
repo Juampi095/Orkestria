@@ -200,7 +200,7 @@ curl -s "$API/workflows?limit=20" -H "Authorization: Bearer $TOKEN" -H "X-Worksp
 - Saving a version only checks structure; publishing (`POST /workflows/{id}/publish` with `{"version_id": "..."}`) runs the full validation ([ADR-012](docs/architecture/decisions/ADR-012-workflow-validation-levels-and-paused-publish.md)).
 - Errors share one envelope: `{"error": {"code", "message", "request_id", "details"}}`. Branch on `code`; `request_id` matches the `X-Request-ID` header and the server logs.
 - Lists return `{"items": [...], "next_cursor": ...}`. Pass `next_cursor` back as `?cursor=` until it is `null`.
-- Roles: viewers read; editors also create, save, publish, pause, resume, run, cancel and manage the webhook; only owners archive.
+- Roles: viewers read workflows and executions; editors also create, save, publish, pause, resume, run, cancel and see or rotate the webhook; only owners archive.
 
 ### Running workflows
 
