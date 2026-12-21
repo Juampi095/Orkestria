@@ -94,6 +94,11 @@ func TestExecutionSchemaConstraints(t *testing.T) {
 		},
 		// --- ejecuciones ---
 		{
+			name:         "execution webhook must belong to its workflow",
+			stmt:         `UPDATE workflow_executions SET webhook_endpoint_id = '` + endpointB + `' WHERE id = '` + executionA + `'`,
+			wantSQLState: sqlStateForeignKeyViolation,
+		},
+		{
 			name:         "execution workspace must match its workflow",
 			stmt:         `UPDATE workflow_executions SET workspace_id = '` + otherWorkspaceID + `' WHERE id = '` + executionB + `'`,
 			wantSQLState: sqlStateForeignKeyViolation,

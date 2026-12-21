@@ -30,6 +30,9 @@ CREATE TABLE workflow_webhook_endpoints (
     updated_at   timestamptz NOT NULL DEFAULT now(),
     CONSTRAINT workflow_webhook_endpoints_public_id_key UNIQUE (public_id),
     CONSTRAINT workflow_webhook_endpoints_workflow_id_key UNIQUE (workflow_id),
+    -- Destino de la FK compuesta de workflow_executions: el webhook de una
+    -- ejecución tiene que ser del mismo workflow.
+    CONSTRAINT workflow_webhook_endpoints_workflow_id_id_key UNIQUE (workflow_id, id),
     CONSTRAINT workflow_webhook_endpoints_workflow_fkey
         FOREIGN KEY (workspace_id, workflow_id) REFERENCES workflows (workspace_id, id) ON DELETE RESTRICT
 );
@@ -39,7 +42,7 @@ CREATE TABLE workflow_executions (
     workspace_id        uuid NOT NULL,
     workflow_id         uuid NOT NULL,
     workflow_version_id uuid NOT NULL,
-    webhook_endpoint_id uuid REFERENCES workflow_webhook_endpoints (id) ON DELETE RESTRICT,
+    webhook_endpoint_id uuid,
     trigger_type        text NOT NULL CHECK (trigger_type IN ('manual', 'webhook')),
     status              text NOT NULL CHECK (status IN ('QUEUED', 'RUNNING', 'CANCEL_REQUESTED', 'SUCCEEDED', 'FAILED', 'CANCELLED')),
     trigger_payload     jsonb NOT NULL,
@@ -54,6 +57,10 @@ CREATE TABLE workflow_executions (
     -- La versión ejecutada tiene que ser del mismo workflow (ADR-003).
     CONSTRAINT workflow_executions_version_fkey
         FOREIGN KEY (workflow_id, workflow_version_id) REFERENCES workflow_versions (workflow_id, id) ON DELETE RESTRICT,
+    -- El webhook que la disparó tiene que ser del mismo workflow. Con
+    -- webhook_endpoint_id NULL (ejecución manual) la FK no se verifica.
+    CONSTRAINT workflow_executions_webhook_fkey
+        FOREIGN KEY (workflow_id, webhook_endpoint_id) REFERENCES workflow_webhook_endpoints (workflow_id, id) ON DELETE RESTRICT,
     CONSTRAINT workflow_executions_webhook_matches_trigger CHECK ((trigger_type = 'webhook') = (webhook_endpoint_id IS NOT NULL)),
     -- Idempotency-Key solo existe para webhooks (spec §4.3).
     CONSTRAINT workflow_executions_idempotency_needs_webhook CHECK (idempotency_key IS NULL OR webhook_endpoint_id IS NOT NULL),
