@@ -390,7 +390,7 @@ Use UUID primary keys. Use `timestamptz` for all timestamps and UTC in storage. 
 - `id`, `workflow_id`, `version_number`, `schema_version`, `definition` JSONB, `created_by`, `created_at`, `published_at` nullable; unique `(workflow_id, version_number)`.
 
 **workflow_webhook_endpoints**
-- `id`, `workspace_id`, `workflow_id`, `trigger_node_id`, `public_id` unique, `secret_hash`, `enabled`, `created_at`, `updated_at`.
+- `id`, `workspace_id`, `workflow_id` unique, `public_id` unique, `secret_hash`, `enabled`, `created_at`, `updated_at`. *(Implemented without `trigger_node_id`: the published version's trigger is used when a request arrives ([ADR-014](decisions/ADR-014-durable-execution-queue-and-webhooks.md)).)*
 
 **connections**
 - `id`, `workspace_id`, `name`, `provider`, `auth_type`, `encrypted_payload` BYTEA, `key_version`, `created_by`, `created_at`, `updated_at`.
@@ -421,10 +421,10 @@ Use UUID primary keys. Use `timestamptz` for all timestamps and UTC in storage. 
 - Unique `(execution_id, node_id)`.
 - Unique `execution_jobs.node_execution_id`.
 - Partial unique idempotency index for webhook executions on `(webhook_endpoint_id, idempotency_key)` when both are non-null.
-- Index queue on `(status, available_at)` and lease on `(status, locked_until)`.
-- Index executions by `(workspace_id, created_at DESC)` and `(workflow_id, created_at DESC)`.
-- Index node executions by `(execution_id, created_at)`.
-- Index execution events by `(execution_id, occurred_at)`.
+- Index queue on `(status, available_at)` and lease on `(status, locked_until)`. *(Implemented as partial indexes on `available_at` for `QUEUED` and `locked_until` for `RUNNING`.)*
+- Index executions by `(workspace_id, created_at DESC)` and `(workflow_id, created_at DESC)`. *(Both with `id DESC` appended for keyset pagination.)*
+- Index node executions by `(execution_id, created_at)`. *(Implemented on `(execution_id, sequence)`: see below.)*
+- Index execution events by `(execution_id, occurred_at)`. *(Implemented on `(execution_id, sequence)`: rows written in one transaction share a timestamp, so an identity `sequence` gives the total order ([ADR-014](decisions/ADR-014-durable-execution-queue-and-webhooks.md)).)*
 - All tenant-scoped reads/updates include `workspace_id` authorization checks in application code. Never trust workspace_id supplied by the client without membership validation.
 
 The implementation must define foreign keys and deletion behavior explicitly. Published versions and executions are retained; deleting a workflow is archive-only in MVP. Connections cannot be deleted while referenced by an active workflow version unless the workflow is updated/paused.
@@ -468,15 +468,18 @@ Base path: `/api/v1`. The implemented contract is [`docs/api/openapi.yaml`](../a
 - `POST /workflows/{workflowId}/archive` — archive workflow.
 
 ### Executions
-- `POST /workflows/{workflowId}/executions` — run published version manually; returns `202 Accepted` with execution id.
-- `GET /executions/{executionId}` — status and summary.
-- `GET /executions/{executionId}/nodes` — node execution list and outputs/errors, redacted.
-- `GET /executions/{executionId}/events` — execution event timeline.
-- `POST /executions/{executionId}/cancel` — request cancellation.
+Behaviour, limits and error codes: [ADR-014](decisions/ADR-014-durable-execution-queue-and-webhooks.md). Owners and editors run and cancel; viewers read.
+- `POST /workflows/{workflowId}/executions` — run the published version manually with `{"payload": <JSON>}` (at most 256 KiB); returns `202 Accepted` with `{execution_id}` and a `Location` header. Not `ACTIVE` → `409 workflow_not_active`; webhook trigger → `409 trigger_mismatch`.
+- `GET /executions` — list workspace executions, newest first, filtered by `?workflow_id=` and `?status=`; summaries without payloads.
+- `GET /executions/{executionId}` — status, trigger payload and final output.
+- `GET /executions/{executionId}/nodes` — node executions in the order they ran, with inputs, outputs and errors. *(Redaction of secrets arrives with connections in Milestone 3; M2 nodes handle no secrets.)*
+- `GET /executions/{executionId}/events` — execution event timeline, in order.
+- `POST /executions/{executionId}/cancel` — request cancellation; returns the execution. Already finished → `409 execution_finished`.
 
 ### Webhooks
-- `POST /hooks/{publicId}` — public trigger endpoint; requires `X-Orkestria-Webhook-Secret`; optional `Idempotency-Key`.
-- Webhook endpoint secret create/rotate is an authenticated workflow management operation. Secret is displayed only once.
+- `POST /workflows/{workflowId}/webhook` — create the workflow's endpoint or rotate its secret (owner, editor). Returns `public_id`, the URL path and the secret, which is displayed only once.
+- `GET /workflows/{workflowId}/webhook` — endpoint metadata, without the secret (owner, editor).
+- `POST /hooks/{publicId}` — public trigger endpoint; requires `X-Orkestria-Webhook-Secret`; optional `Idempotency-Key`. `202` with `{execution_id}`, or `200` with the original execution when the key was already used. Unknown id or wrong secret → the same `404 webhook_not_found`. Rate limited per IP.
 
 ### AI
 - `POST /ai/workflow-drafts` — prompt + allowed node catalog -> proposed workflow definition, warnings and explanation. Does not save, publish or execute the result.
@@ -715,6 +718,7 @@ Implement in small vertical milestones. Do not generate the entire project in on
 - Data transform and condition nodes.
 - Execution history/events.
 - Retry, idempotency, cancellation and recovery tests.
+- Worker runtime, leases and fencing, cancellation, webhook endpoints and the execution and webhook endpoints from §8: [ADR-014](decisions/ADR-014-durable-execution-queue-and-webhooks.md).
 
 ### Milestone 3 — HTTP integration and UI
 - SSRF-safe HTTP egress adapter and action.http.
@@ -779,3 +783,32 @@ Decided while implementing the workflow API; the broader conventions are in ADR-
 - **Validation paths:** `details[].path` is a JSON Pointer into the request body. For create and save version, definition problems are under `/definition` (for example `/definition/nodes/0/id`). For publish, paths point into the stored definition of the version being published.
 - **Decode errors:** messages describe the position, field and received JSON type, and never Go type names.
 
+### Milestone 2 (2026-12-14 to 2026-12-21)
+
+Decided while implementing the execution engine. The queue, leases, cancellation and webhook design are in [ADR-014](decisions/ADR-014-durable-execution-queue-and-webhooks.md); these are the smaller rules the spec left open.
+
+**Expressions and conditions** (enforced in `backend/internal/domain/workflow`)
+
+- **Missing values:** a `reference` path that does not exist evaluates to `null`, without an error, so optional fields do not break a workflow. `exists` is true when the value exists and is not `null`.
+- **Array indexes** in a path follow RFC 6901: decimal digits without leading zeros. `-`, `01` or an index out of range evaluate to `null`, like any missing value.
+- **`null` in operations:** `trim`, `lowercase`, `uppercase`, `to_string` and `to_number` return `null` for `null`. `concat` skips `null` arguments and converts numbers and booleans to text. Converting an object or array to text (`to_string`, `concat`) fails with `type_mismatch`.
+- **Numbers:** `to_number` accepts only JSON number syntax after trimming spaces (no hex, `NaN` or `Infinity`), at most 100 characters, with a magnitude of zero or from 1e-1000 to 1e1000. The same range applies to numbers in execution payloads and webhook bodies. Comparisons are exact: `1` equals `1.0`, and two large ids that differ in the last digit are different.
+- **Comparisons:** `equals` and `not_equals` are strict (values of different types are not equal). `greater_than`, `less_than` and the like accept only numbers. `contains` accepts a string in a string or an element in an array. Anything else is an error.
+- **Evaluation errors** in `data.transform` and `logic.condition` are permanent: the same input would fail the same way, so they are not retried. User values quoted in error messages are truncated to 64 bytes, so a payload is never copied whole into `error_data` or logs.
+
+**Engine**
+
+- `final_output` is the output of the last node that ran on the selected path.
+- `received_at` in a trigger's output is the moment the execution was created, not when a worker picked it up.
+- `node_executions.input_data` stores only what is useful to debug: a condition records its evaluated `{left, right}`; triggers and transforms store `{}`.
+- Node types without a runner in this milestone (`action.http`, `ai.*`) fail permanently with `unsupported_node`. An infrastructure error while processing a node is a retryable `internal_error` with a generic message. A malformed stored definition is `invalid_definition`, and a trigger payload that does not decode is `invalid_trigger_payload`.
+- The stable idempotency key for a node (§5.5) is its NodeExecution id. Milestone 3 passes it to external services.
+- A worker's id is the host name plus a random 8-character suffix and its index, so two processes on the same host never share an id and cannot satisfy each other's fencing.
+- Jobs already running are not cancelled when the process receives a shutdown signal. They finish or are recovered by the reaper (ADR-014).
+
+**API**
+
+- **Payloads:** a manual execution without `payload` runs with `{}`, and `"payload": null` runs with `null`. JSON that PostgreSQL cannot store (invalid UTF-8, NUL, unpaired surrogate escapes, numbers outside the range above) answers `400 invalid_json`.
+- **Error codes** added in this milestone: `execution_not_found` and `webhook_not_found` (404), `execution_finished`, `workflow_not_active` and `trigger_mismatch` (409), `invalid_idempotency_key` (400). An unknown `?status=` or a `?limit=` outside 1–100 is `400 bad_request`.
+- **Responses:** cancelling returns `200` with the execution. Creating or rotating a webhook returns `200` with `Cache-Control: no-store`, because the body carries the secret. `/nodes` and `/events` return `{items}` without a cursor.
+- **Webhook limits:** a query key or value, or an allowlisted header, longer than 256 characters, a NUL in the query, or more than 20 query keys answer `400 bad_request`. An `Idempotency-Key` longer than 255 characters or not valid UTF-8 answers `400 invalid_idempotency_key`.

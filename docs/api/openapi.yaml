@@ -369,7 +369,10 @@ paths:
       security: [{ bearerAuth: [] }]
       requestBody:
         required: true
-        description: At most 256 KiB. Text must be valid UTF-8 without NUL characters.
+        description: |
+          At most 256 KiB. Text must be valid UTF-8 without NUL characters or unpaired
+          surrogate escapes; numbers at most 100 characters with a magnitude of zero or
+          from 1e-1000 to 1e1000 (`400 invalid_json`).
         content:
           application/json:
             schema:
@@ -607,8 +610,9 @@ paths:
       requestBody:
         required: true
         description: |
-          Any JSON value, at most 256 KiB, valid UTF-8, without NUL characters. The query
-          may have at most 20 parameters; each name and value, and each allowlisted header,
+          Any JSON value, at most 256 KiB, valid UTF-8, without NUL characters or unpaired
+          surrogate escapes, and with numbers in the supported range (as in `startExecution`).
+          The query may have at most 20 parameters; each name and value, and each allowlisted header,
           at most 256 characters (`400 bad_request`).
         content:
           application/json:
