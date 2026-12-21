@@ -41,6 +41,9 @@ func TestLoadAppliesDefaults(t *testing.T) {
 	if cfg.TokenTTL != 30*time.Minute || cfg.MaxSession != 8*time.Hour {
 		t.Errorf("TokenTTL, MaxSession = %v, %v; want 30m, 8h", cfg.TokenTTL, cfg.MaxSession)
 	}
+	if cfg.WorkerConcurrency != 2 {
+		t.Errorf("WorkerConcurrency = %d, want 2", cfg.WorkerConcurrency)
+	}
 	if string(cfg.JWTSigningKey) != "0123456789abcdef0123456789abcdef" {
 		t.Error("JWTSigningKey not loaded")
 	}
@@ -48,11 +51,12 @@ func TestLoadAppliesDefaults(t *testing.T) {
 
 func TestLoadReadsOverrides(t *testing.T) {
 	cfg, err := Load(envFrom(required(map[string]string{
-		"HTTP_ADDR":        "127.0.0.1:9000",
-		"LOG_LEVEL":        "DEBUG",
-		"SHUTDOWN_TIMEOUT": "3s",
-		"AUTH_TOKEN_TTL":   "15m",
-		"AUTH_MAX_SESSION": "2h",
+		"HTTP_ADDR":          "127.0.0.1:9000",
+		"LOG_LEVEL":          "DEBUG",
+		"SHUTDOWN_TIMEOUT":   "3s",
+		"AUTH_TOKEN_TTL":     "15m",
+		"AUTH_MAX_SESSION":   "2h",
+		"WORKER_CONCURRENCY": "0",
 	})))
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
@@ -70,6 +74,9 @@ func TestLoadReadsOverrides(t *testing.T) {
 	if cfg.TokenTTL != 15*time.Minute || cfg.MaxSession != 2*time.Hour {
 		t.Errorf("TokenTTL, MaxSession = %v, %v; want 15m, 2h", cfg.TokenTTL, cfg.MaxSession)
 	}
+	if cfg.WorkerConcurrency != 0 {
+		t.Errorf("WorkerConcurrency = %d, want 0 (workers off)", cfg.WorkerConcurrency)
+	}
 }
 
 func TestLoadRejectsInvalidValues(t *testing.T) {
@@ -84,6 +91,9 @@ func TestLoadRejectsInvalidValues(t *testing.T) {
 		{"unparsable shutdown timeout", required(map[string]string{"SHUTDOWN_TIMEOUT": "ten"}), "SHUTDOWN_TIMEOUT"},
 		{"non positive shutdown timeout", required(map[string]string{"SHUTDOWN_TIMEOUT": "0s"}), "must be positive"},
 		{"unparsable token ttl", required(map[string]string{"AUTH_TOKEN_TTL": "soon"}), "AUTH_TOKEN_TTL"},
+		{"worker concurrency not a number", required(map[string]string{"WORKER_CONCURRENCY": "two"}), "WORKER_CONCURRENCY must be an integer between 0 and 8"},
+		{"negative worker concurrency", required(map[string]string{"WORKER_CONCURRENCY": "-1"}), "WORKER_CONCURRENCY"},
+		{"too many workers", required(map[string]string{"WORKER_CONCURRENCY": "9"}), "WORKER_CONCURRENCY"},
 		{"negative max session", required(map[string]string{"AUTH_MAX_SESSION": "-1h"}), "AUTH_MAX_SESSION must be positive"},
 	}
 

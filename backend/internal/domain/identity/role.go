@@ -27,6 +27,12 @@ func (r Role) CanEditWorkflows() bool {
 	return r == RoleOwner || r == RoleEditor
 }
 
+// CanRunWorkflows: owner y editor ejecutan workflows a mano y cancelan
+// ejecuciones; el viewer solo las consulta (spec §7).
+func (r Role) CanRunWorkflows() bool {
+	return r == RoleOwner || r == RoleEditor
+}
+
 // CanArchiveWorkflows: solo el owner archiva, porque archivar es irreversible.
 func (r Role) CanArchiveWorkflows() bool {
 	return r == RoleOwner

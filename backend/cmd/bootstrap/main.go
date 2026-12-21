@@ -85,7 +85,7 @@ func run(ctx context.Context, logger *slog.Logger, args []string, usageOut io.Wr
 
 	ctx, cancel := context.WithTimeout(ctx, dbTimeout)
 	defer cancel()
-	pool, err := postgres.Connect(ctx, cfg.DatabaseURL)
+	pool, err := postgres.Connect(ctx, cfg.DatabaseURL, 0)
 	if err != nil {
 		return fmt.Errorf("connect to postgres: %w", err)
 	}

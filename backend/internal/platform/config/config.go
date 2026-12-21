@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"strconv"
 	"time"
 )
 
@@ -15,6 +16,12 @@ const (
 	// Duración de cada token y tope de la sesión desde el login (ADR-013).
 	defaultTokenTTL   = 30 * time.Minute
 	defaultMaxSession = 8 * time.Hour
+	// Workers del motor en este proceso (spec §5.4). 0 los apaga (decisión
+	// D1). El pool del API crece para cubrirlos (cmd/api, poolSize); el tope
+	// acota cuántas conexiones abre un solo proceso contra PostgreSQL, que
+	// por defecto acepta 100 en total.
+	defaultWorkerConcurrency = 2
+	maxWorkerConcurrency     = 8
 )
 
 // Base es lo que necesita cualquier proceso que habla con la base: el API y
@@ -35,6 +42,8 @@ type Config struct {
 	JWTSigningKey   []byte
 	TokenTTL        time.Duration
 	MaxSession      time.Duration
+	// WorkerConcurrency es la cantidad de workers del motor; 0 = ninguno.
+	WorkerConcurrency int
 }
 
 // LoadBase construye la configuración común a partir de getenv.
@@ -60,6 +69,8 @@ func Load(getenv func(string) string) (Config, error) {
 		JWTSigningKey:   []byte(getenv("JWT_SIGNING_KEY")),
 		TokenTTL:        positiveDuration(getenv, "AUTH_TOKEN_TTL", defaultTokenTTL, &errs),
 		MaxSession:      positiveDuration(getenv, "AUTH_MAX_SESSION", defaultMaxSession, &errs),
+		WorkerConcurrency: intInRange(getenv, "WORKER_CONCURRENCY",
+			defaultWorkerConcurrency, 0, maxWorkerConcurrency, &errs),
 	}
 	if v := getenv("HTTP_ADDR"); v != "" {
 		cfg.HTTPAddr = v
@@ -103,4 +114,18 @@ func positiveDuration(getenv func(string) string, name string, def time.Duration
 		return d
 	}
 	return def
+}
+
+// intInRange lee un entero opcional dentro de [lo, hi]; si falta devuelve def.
+func intInRange(getenv func(string) string, name string, def, lo, hi int, errs *[]error) int {
+	v := getenv(name)
+	if v == "" {
+		return def
+	}
+	n, err := strconv.Atoi(v)
+	if err != nil || n < lo || n > hi {
+		*errs = append(*errs, fmt.Errorf("%s must be an integer between %d and %d, got %q", name, lo, hi, v))
+		return def
+	}
+	return n
 }
