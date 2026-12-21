@@ -157,9 +157,15 @@ func (e *apiEnv) do(method, path, token, workspace, body string) response {
 	if workspace != "" {
 		req.Header.Set("X-Workspace-ID", workspace)
 	}
+	return e.send(req)
+}
+
+// send manda un request ya armado y lee la respuesta entera.
+func (e *apiEnv) send(req *http.Request) response {
+	e.t.Helper()
 	resp, err := e.server.Client().Do(req)
 	if err != nil {
-		e.t.Fatalf("%s %s: %v", method, path, err)
+		e.t.Fatalf("%s %s: %v", req.Method, req.URL.Path, err)
 	}
 	data, err := io.ReadAll(resp.Body)
 	if closeErr := resp.Body.Close(); err == nil {
@@ -168,7 +174,7 @@ func (e *apiEnv) do(method, path, token, workspace, body string) response {
 	if err != nil {
 		e.t.Fatalf("read body: %v", err)
 	}
-	return response{t: e.t, label: method + " " + path, status: resp.StatusCode, body: data}
+	return response{t: e.t, label: req.Method + " " + req.URL.Path, status: resp.StatusCode, body: data}
 }
 
 // expect exige el status y, si se pasa, el código de error del envelope.

@@ -1,12 +1,14 @@
 package httpapi
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"strings"
+	"unicode/utf8"
 )
 
 // decodeJSON lee un único objeto JSON del body en dst. El límite se aplica
@@ -60,6 +62,34 @@ func decodeError(err error, maxBytes int64) error {
 		return invalidJSON("unknown field " + strings.TrimPrefix(err.Error(), "json: unknown field "))
 	default:
 		return invalidJSON("malformed JSON")
+	}
+}
+
+// checkStorableJSON valida un JSON que se guarda tal cual (jsonb) sin pasar
+// por un tipo de Go: tiene que ser UTF-8 válido y no contener el carácter
+// NUL (\u0000) en ningún texto ni clave. encoding/json acepta los dos, pero
+// PostgreSQL los rechaza, y eso no debe terminar en un 500. raw ya es JSON
+// válido; what nombra el valor en el mensaje ("payload", "request body").
+func checkStorableJSON(raw []byte, what string) error {
+	if !utf8.Valid(raw) {
+		return invalidJSON(what + " must be valid UTF-8")
+	}
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	// Sin UseNumber, un número fuera del rango de float64 (1e400) fallaría
+	// acá aunque jsonb lo acepta.
+	dec.UseNumber()
+	for {
+		tok, err := dec.Token()
+		if errors.Is(err, io.EOF) {
+			return nil
+		}
+		if err != nil {
+			return invalidJSON(what + " must be valid JSON")
+		}
+		// Token devuelve como string tanto los textos como las claves.
+		if s, ok := tok.(string); ok && strings.ContainsRune(s, 0) {
+			return invalidJSON(what + " must not contain NUL characters")
+		}
 	}
 }
 

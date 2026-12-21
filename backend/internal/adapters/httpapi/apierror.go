@@ -7,6 +7,8 @@ import (
 
 	"github.com/Juampi095/Orkestria/backend/internal/application/auth"
 	"github.com/Juampi095/Orkestria/backend/internal/application/authoring"
+	appexec "github.com/Juampi095/Orkestria/backend/internal/application/execution"
+	domain "github.com/Juampi095/Orkestria/backend/internal/domain/execution"
 	"github.com/Juampi095/Orkestria/backend/internal/domain/workflow"
 )
 
@@ -30,6 +32,12 @@ const (
 	codeVersionNotFound    = "version_not_found"
 	codeInvalidTransition  = "invalid_transition"
 	codeWorkflowArchived   = "workflow_archived"
+	codeExecutionNotFound  = "execution_not_found"
+	codeExecutionFinished  = "execution_finished"
+	codeWorkflowNotActive  = "workflow_not_active"
+	codeTriggerMismatch    = "trigger_mismatch"
+	codeWebhookNotFound    = "webhook_not_found"
+	codeInvalidIdemKey     = "invalid_idempotency_key"
 	codeNotFound           = "not_found"
 	codeMethodNotAllowed   = "method_not_allowed"
 )
@@ -87,7 +95,7 @@ func (a *api) fail(w http.ResponseWriter, r *http.Request, err error) {
 		// cuando lo detecta el caso de uso (usuario deshabilitado, sesión vencida).
 		w.Header().Set("WWW-Authenticate", `Bearer error="invalid_token"`)
 		writeError(w, r, http.StatusUnauthorized, codeInvalidToken, "invalid or expired token", nil)
-	case errors.Is(err, authoring.ErrForbidden):
+	case errors.Is(err, authoring.ErrForbidden), errors.Is(err, appexec.ErrForbidden):
 		writeError(w, r, http.StatusForbidden, codeForbidden, "you do not have access to this workspace or operation", nil)
 	case errors.As(err, &validationErr):
 		writeError(w, r, http.StatusUnprocessableEntity, codeValidationFailed, "validation failed", problemDetails(validationErr))
@@ -103,6 +111,26 @@ func (a *api) fail(w http.ResponseWriter, r *http.Request, err error) {
 		writeError(w, r, http.StatusConflict, codeWorkflowArchived, "the workflow is archived and read-only", nil)
 	case errors.Is(err, workflow.ErrInvalidTransition):
 		writeError(w, r, http.StatusConflict, codeInvalidTransition, "the workflow's current status does not allow this operation", nil)
+	case errors.Is(err, domain.ErrWorkflowNotActive):
+		writeError(w, r, http.StatusConflict, codeWorkflowNotActive, "the workflow is not active; publish or resume it to run it", nil)
+	// La versión publicada empieza con otro trigger: una corrida manual de un
+	// workflow de webhook, o un request al webhook de uno manual.
+	case errors.Is(err, appexec.ErrTriggerNotManual), errors.Is(err, appexec.ErrTriggerNotWebhook):
+		writeError(w, r, http.StatusConflict, codeTriggerMismatch, "the published version does not start with this kind of trigger", nil)
+	case errors.Is(err, appexec.ErrInvalidStatusFilter):
+		writeError(w, r, http.StatusBadRequest, codeBadRequest,
+			"status must be one of QUEUED, RUNNING, CANCEL_REQUESTED, SUCCEEDED, FAILED, CANCELLED", nil)
+	case errors.Is(err, domain.ErrExecutionNotFound):
+		writeError(w, r, http.StatusNotFound, codeExecutionNotFound, "execution not found", nil)
+	case errors.Is(err, domain.ErrExecutionFinished):
+		writeError(w, r, http.StatusConflict, codeExecutionFinished, "the execution already finished", nil)
+	// Un public_id desconocido, un webhook deshabilitado y un secreto ausente
+	// o incorrecto responden igual (decisión D8); también un workflow que
+	// todavía no tiene webhook.
+	case errors.Is(err, domain.ErrWebhookNotFound):
+		writeError(w, r, http.StatusNotFound, codeWebhookNotFound, "webhook not found", nil)
+	case errors.Is(err, appexec.ErrInvalidIdempotencyKey):
+		writeError(w, r, http.StatusBadRequest, codeInvalidIdemKey, "Idempotency-Key must be 1 to 255 characters of valid UTF-8", nil)
 	default:
 		a.logger.ErrorContext(r.Context(), "request failed",
 			slog.String("request_id", requestIDFrom(r.Context())),

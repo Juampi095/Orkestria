@@ -176,18 +176,31 @@ func newRouter(logger *slog.Logger, cfg config.Config, pool *pgxpool.Pool) (http
 	if err != nil {
 		return nil, fmt.Errorf("auth service: %w", err)
 	}
+	workflowRepo := postgres.NewWorkflowRepository(pool)
+	members := postgres.NewMembershipRepository(pool)
 	workflows := authoring.NewService(authoring.Dependencies{
-		Store:   postgres.NewWorkflowRepository(pool),
-		Members: postgres.NewMembershipRepository(pool),
+		Store:   workflowRepo,
+		Members: members,
 		Limits:  workflow.DefaultLimits(),
 		NewID:   ids.NewUUID,
 		Now:     authoring.SystemNow,
 	})
+	executions := appexec.NewService(appexec.Dependencies{
+		Executions: postgres.NewExecutionRepository(pool),
+		Webhooks:   postgres.NewWebhookRepository(pool),
+		Workflows:  workflowRepo,
+		Members:    members,
+		NewID:      ids.NewUUID,
+		NewToken:   ids.NewToken,
+		Now:        authoring.SystemNow,
+	})
 	return httpapi.NewRouter(logger, httpapi.Dependencies{
-		DB:        pool,
-		Auth:      authService,
-		Tokens:    tokens,
-		Workflows: workflows,
-		Now:       time.Now,
+		DB:         pool,
+		Auth:       authService,
+		Tokens:     tokens,
+		Workflows:  workflows,
+		Executions: executions,
+		Webhooks:   executions,
+		Now:        time.Now,
 	}), nil
 }

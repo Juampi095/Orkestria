@@ -6,31 +6,35 @@ import (
 	"time"
 )
 
-// Dependencies son los puertos que usan los handlers. Now es el reloj del
-// limitador de logins, inyectable para los tests.
+// Dependencies son los puertos que usan los handlers. Now es el reloj de los
+// limitadores por IP, inyectable para los tests.
 type Dependencies struct {
-	DB        Pinger
-	Auth      Authenticator
-	Tokens    TokenVerifier
-	Workflows WorkflowAuthoring
-	Now       func() time.Time
+	DB         Pinger
+	Auth       Authenticator
+	Tokens     TokenVerifier
+	Workflows  WorkflowAuthoring
+	Executions ExecutionService
+	Webhooks   WebhookService
+	Now        func() time.Time
 }
 
 // api agrupa las dependencias y el estado compartido de los handlers.
 type api struct {
-	logger       *slog.Logger
-	deps         Dependencies
-	loginLimiter *ipRateLimiter
-	loginGate    *concurrencyGate
+	logger         *slog.Logger
+	deps           Dependencies
+	loginLimiter   *ipRateLimiter
+	loginGate      *concurrencyGate
+	webhookLimiter *ipRateLimiter
 }
 
 // NewRouter registra las rutas del API.
 func NewRouter(logger *slog.Logger, deps Dependencies) http.Handler {
 	a := &api{
-		logger:       logger,
-		deps:         deps,
-		loginLimiter: newIPRateLimiter(loginBurst, loginRefill, deps.Now),
-		loginGate:    newConcurrencyGate(maxConcurrentLogins, loginQueueWait),
+		logger:         logger,
+		deps:           deps,
+		loginLimiter:   newIPRateLimiter(loginBurst, loginRefill, deps.Now),
+		loginGate:      newConcurrencyGate(maxConcurrentLogins, loginQueueWait),
+		webhookLimiter: newIPRateLimiter(webhookBurst, webhookRefill, deps.Now),
 	}
 
 	mux := http.NewServeMux()
@@ -101,5 +105,17 @@ func (a *api) routes() []route {
 		{"POST /api/v1/workflows/{workflowID}/pause", a.requireAuth(a.handleTransition(WorkflowAuthoring.Pause))},
 		{"POST /api/v1/workflows/{workflowID}/resume", a.requireAuth(a.handleTransition(WorkflowAuthoring.Resume))},
 		{"POST /api/v1/workflows/{workflowID}/archive", a.requireAuth(a.handleTransition(WorkflowAuthoring.Archive))},
+
+		{"POST /api/v1/workflows/{workflowID}/executions", a.requireAuth(a.handleStartExecution)},
+		{"GET /api/v1/executions", a.requireAuth(a.handleListExecutions)},
+		{"GET /api/v1/executions/{executionID}", a.requireAuth(a.handleGetExecution)},
+		{"GET /api/v1/executions/{executionID}/nodes", a.requireAuth(a.handleListNodes)},
+		{"GET /api/v1/executions/{executionID}/events", a.requireAuth(a.handleListEvents)},
+		{"POST /api/v1/executions/{executionID}/cancel", a.requireAuth(a.handleCancelExecution)},
+
+		{"POST /api/v1/workflows/{workflowID}/webhook", a.requireAuth(a.handleRotateWebhook)},
+		{"GET /api/v1/workflows/{workflowID}/webhook", a.requireAuth(a.handleGetWebhook)},
+		// Público: lo autentica el secreto del header, no un token (decisión D8).
+		{"POST /api/v1/hooks/{publicID}", http.HandlerFunc(a.handleWebhook)},
 	}
 }
