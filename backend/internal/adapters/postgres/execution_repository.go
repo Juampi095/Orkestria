@@ -580,6 +580,12 @@ func (r *ExecutionRepository) RecoverExpiredLeases(ctx context.Context, now time
 const executionColumns = `id, workspace_id, workflow_id, workflow_version_id, webhook_endpoint_id, trigger_type, status,
 	trigger_payload, final_output, idempotency_key, created_at, started_at, finished_at, cancel_requested_at`
 
+// executionSummaryColumns son las mismas columnas sin los payloads (hasta
+// 256 KiB cada uno, guardados fuera de la fila): NULL en su lugar para usar el
+// mismo scanExecution.
+const executionSummaryColumns = `id, workspace_id, workflow_id, workflow_version_id, webhook_endpoint_id, trigger_type, status,
+	NULL::jsonb, NULL::jsonb, idempotency_key, created_at, started_at, finished_at, cancel_requested_at`
+
 // Get devuelve una ejecución del workspace o execution.ErrExecutionNotFound.
 func (r *ExecutionRepository) Get(ctx context.Context, workspaceID, executionID string) (execution.Execution, error) {
 	e, err := scanExecution(r.pool.QueryRow(ctx,
@@ -610,8 +616,9 @@ func (r *ExecutionRepository) FindByIdempotencyKey(ctx context.Context, webhookE
 
 // List devuelve hasta limit ejecuciones del workspace en orden (created_at
 // DESC, id DESC), filtradas y empezando después de after (paginación keyset,
-// igual que WorkflowRepository.List). Los filtros se agregan como fragmentos
-// fijos con parámetros: nunca se concatena texto del usuario.
+// igual que WorkflowRepository.List). Son resúmenes: TriggerPayload y
+// FinalOutput quedan vacíos. Los filtros se agregan como fragmentos fijos con
+// parámetros: nunca se concatena texto del usuario.
 func (r *ExecutionRepository) List(ctx context.Context, workspaceID string, filter execution.ExecutionFilter, after *execution.ExecutionCursor, limit int) ([]execution.Execution, error) {
 	where := []string{"workspace_id = $1"}
 	args := []any{workspaceID}
@@ -630,7 +637,7 @@ func (r *ExecutionRepository) List(ctx context.Context, workspaceID string, filt
 		where = append(where, fmt.Sprintf("(created_at, id) < ($%d, $%d)", len(args)-1, len(args)))
 	}
 	args = append(args, limit)
-	query := `SELECT ` + executionColumns + ` FROM workflow_executions WHERE ` + strings.Join(where, " AND ") +
+	query := `SELECT ` + executionSummaryColumns + ` FROM workflow_executions WHERE ` + strings.Join(where, " AND ") +
 		` ORDER BY created_at DESC, id DESC LIMIT $` + strconv.Itoa(len(args))
 
 	rows, err := r.pool.Query(ctx, query, args...)
