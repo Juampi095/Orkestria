@@ -290,11 +290,12 @@ func manualTriggerOutput(x domain.Execution) map[string]any {
 }
 
 // webhookRequest es lo que se guarda como trigger_payload de una ejecución
-// creada por un webhook: el request ya filtrado (decisión D8).
+// creada por un webhook: el request ya filtrado (decisión D8). Lo escribe
+// StartFromWebhook y lo lee el trigger.webhook.
 type webhookRequest struct {
-	Body    json.RawMessage `json:"body"`
-	Query   json.RawMessage `json:"query"`
-	Headers json.RawMessage `json:"headers"`
+	Body    json.RawMessage   `json:"body"`
+	Query   map[string]string `json:"query"`
+	Headers map[string]string `json:"headers"`
 }
 
 // webhookTriggerOutput arma la salida de trigger.webhook (spec §4.3).

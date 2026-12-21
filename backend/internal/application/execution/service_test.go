@@ -33,10 +33,19 @@ type serviceFixture struct {
 	svc        *Service
 	workflows  *fakeWorkflows
 	executions *fakeExecutions
+	webhooks   *fakeWebhooks
 }
 
+// Webhook que ya tiene el workflow del fixture.
+const (
+	endpointID    = "hook-1"
+	publicID      = "public-1"
+	webhookSecret = "s3cret"
+)
+
 // newServiceFixture arma el servicio con un workflow en el estado dado cuya
-// versión publicada tiene la definición dada. Hay un usuario por rol.
+// versión publicada tiene la definición dada, y su webhook. Hay un usuario
+// por rol. NewToken devuelve "token-<size>".
 func newServiceFixture(t *testing.T, status workflow.Status, definition string) serviceFixture {
 	t.Helper()
 	workflows := &fakeWorkflows{
@@ -46,17 +55,23 @@ func newServiceFixture(t *testing.T, status workflow.Status, definition string) 
 	executions := &fakeExecutions{executions: map[string]domain.Execution{
 		"exec-1": {ID: "exec-1", WorkspaceID: workspaceID, Status: domain.StatusRunning},
 	}}
+	webhooks := &fakeWebhooks{endpoint: &domain.WebhookEndpoint{
+		ID: endpointID, WorkspaceID: workspaceID, WorkflowID: workflowID, PublicID: publicID,
+		SecretHash: domain.HashWebhookSecret(webhookSecret), Enabled: true, CreatedAt: t0, UpdatedAt: t0,
+	}}
 	members := fakeMembers{roles: map[string]identity.Role{
 		"owner": identity.RoleOwner, "editor": identity.RoleEditor, "viewer": identity.RoleViewer,
 	}}
 	svc := NewService(Dependencies{
 		Executions: executions,
+		Webhooks:   webhooks,
 		Workflows:  workflows,
 		Members:    members,
 		NewID:      func() string { return "exec-new" },
+		NewToken:   func(size int) string { return fmt.Sprintf("token-%d", size) },
 		Now:        func() time.Time { return t0 },
 	})
-	return serviceFixture{svc: svc, workflows: workflows, executions: executions}
+	return serviceFixture{svc: svc, workflows: workflows, executions: executions, webhooks: webhooks}
 }
 
 func actorFor(user string) Actor { return Actor{UserID: user, WorkspaceID: workspaceID} }
@@ -102,12 +117,14 @@ func TestStartManualRejections(t *testing.T) {
 		createErr  error
 		want       error
 	}{
-		{"draft", workflow.StatusDraft, manualDefinition, workflowID, nil, ErrWorkflowNotActive},
-		{"paused", workflow.StatusPaused, manualDefinition, workflowID, nil, ErrWorkflowNotActive},
-		{"archived", workflow.StatusArchived, manualDefinition, workflowID, nil, ErrWorkflowNotActive},
+		{"draft", workflow.StatusDraft, manualDefinition, workflowID, nil, domain.ErrWorkflowNotActive},
+		{"paused", workflow.StatusPaused, manualDefinition, workflowID, nil, domain.ErrWorkflowNotActive},
+		{"archived", workflow.StatusArchived, manualDefinition, workflowID, nil, domain.ErrWorkflowNotActive},
 		{"webhook trigger", workflow.StatusActive, webhookDefinition, workflowID, nil, ErrTriggerNotManual},
 		{"unknown workflow", workflow.StatusActive, manualDefinition, "wf-other", nil, workflow.ErrWorkflowNotFound},
 		{"store fails", workflow.StatusActive, manualDefinition, workflowID, errBoom, errBoom},
+		// Pausado entre el chequeo del caso de uso y la transacción de Create.
+		{"paused before the insert", workflow.StatusActive, manualDefinition, workflowID, domain.ErrWorkflowNotActive, domain.ErrWorkflowNotActive},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -165,6 +182,14 @@ func TestServiceAuthorization(t *testing.T) {
 			_, err := s.ListEvents(context.Background(), a, "exec-1")
 			return err
 		}},
+		{"RotateWebhook", false, func(s *Service, a Actor) error {
+			_, err := s.RotateWebhook(context.Background(), a, workflowID)
+			return err
+		}},
+		{"GetWebhook", false, func(s *Service, a Actor) error {
+			_, err := s.GetWebhook(context.Background(), a, workflowID)
+			return err
+		}},
 	}
 	for _, op := range operations {
 		for _, user := range []string{"owner", "editor", "viewer", "stranger"} {
@@ -181,9 +206,9 @@ func TestServiceAuthorization(t *testing.T) {
 				if !errors.Is(err, ErrForbidden) {
 					t.Fatalf("err = %v, want ErrForbidden", err)
 				}
-				if f.executions.calls+f.workflows.calls != 0 {
-					t.Errorf("forbidden call touched the stores (%d executions, %d workflows)",
-						f.executions.calls, f.workflows.calls)
+				if f.executions.calls+f.workflows.calls+f.webhooks.calls != 0 {
+					t.Errorf("forbidden call touched the stores (%d executions, %d workflows, %d webhooks)",
+						f.executions.calls, f.workflows.calls, f.webhooks.calls)
 				}
 			})
 		}

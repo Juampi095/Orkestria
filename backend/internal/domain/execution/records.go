@@ -16,6 +16,10 @@ var (
 	// ErrDuplicateIdempotencyKey: ya existe una ejecución con la misma
 	// Idempotency-Key en el mismo webhook.
 	ErrDuplicateIdempotencyKey = errors.New("duplicate idempotency key")
+	// ErrWorkflowNotActive: solo un workflow ACTIVE acepta ejecuciones nuevas
+	// (decisión D10). Lo devuelve también el repositorio cuando el workflow
+	// dejó de estar ACTIVE entre la lectura y la creación de la ejecución.
+	ErrWorkflowNotActive = errors.New("workflow is not active")
 	// ErrLeaseLost: el worker ya no es dueño del job (su lease venció y otro
 	// lo retomó, o la ejecución se cerró). Su resultado se descarta.
 	ErrLeaseLost = errors.New("job lease lost")

@@ -403,6 +403,119 @@ func TestExecutionRepositoryClaimSkipsLockedJobs(t *testing.T) {
 	}
 }
 
+// manualExecution es una ejecución manual nueva del workflow del fixture.
+func (f executionFixture) manualExecution(workspace string) execution.NewExecution {
+	return execution.NewExecution{
+		ID: ids.NewUUID(), WorkspaceID: workspace, WorkflowID: f.flow.ID(), WorkflowVersionID: f.version.ID(),
+		TriggerType: execution.TriggerManual, TriggerPayload: json.RawMessage(`{}`),
+		TriggerNodeID: "trigger_01", TriggerNodeType: string(workflow.NodeTriggerManual), Now: repoNow,
+	}
+}
+
+func TestExecutionRepositoryCreateRequiresActiveWorkflow(t *testing.T) {
+	ctx := context.Background()
+	t.Run("paused", func(t *testing.T) {
+		f := newExecutionFixture(t)
+		if _, err := f.pool.Exec(ctx, `UPDATE workflows SET status = 'PAUSED' WHERE id = $1`, f.flow.ID()); err != nil {
+			t.Fatal(err)
+		}
+		if err := f.repo.Create(ctx, f.manualExecution(workspaceID)); !errors.Is(err, execution.ErrWorkflowNotActive) {
+			t.Fatalf("err = %v, want ErrWorkflowNotActive", err)
+		}
+		var count int
+		if err := f.pool.QueryRow(ctx, `SELECT count(*) FROM workflow_executions`).Scan(&count); err != nil || count != 0 {
+			t.Errorf("%d executions were stored (err %v)", count, err)
+		}
+	})
+	t.Run("other workspace", func(t *testing.T) {
+		f := newExecutionFixture(t)
+		if err := f.repo.Create(ctx, f.manualExecution(otherWorkspaceID)); !errors.Is(err, execution.ErrWorkflowNotActive) {
+			t.Fatalf("err = %v, want ErrWorkflowNotActive", err)
+		}
+	})
+}
+
+// TestExecutionRepositoryCreateWaitsForConcurrentPause: una pausa en curso
+// (fila del workflow tomada con FOR UPDATE, como en WorkflowRepository.Update)
+// hace esperar a Create, que después ve el workflow pausado y rechaza.
+func TestExecutionRepositoryCreateWaitsForConcurrentPause(t *testing.T) {
+	f := newExecutionFixture(t)
+	ctx := context.Background()
+	tx, err := f.pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	if _, err := tx.Exec(ctx, `SELECT id FROM workflows WHERE id = $1 FOR UPDATE`, f.flow.ID()); err != nil {
+		t.Fatalf("lock workflow: %v", err)
+	}
+	if _, err := tx.Exec(ctx, `UPDATE workflows SET status = 'PAUSED' WHERE id = $1`, f.flow.ID()); err != nil {
+		t.Fatalf("pause: %v", err)
+	}
+
+	created := make(chan error, 1)
+	go func() { created <- f.repo.Create(ctx, f.manualExecution(workspaceID)) }()
+	waitForLockWait(t, f.pool, created)
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatalf("commit pause: %v", err)
+	}
+	select {
+	case err := <-created:
+		if !errors.Is(err, execution.ErrWorkflowNotActive) {
+			t.Fatalf("err = %v, want ErrWorkflowNotActive", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("Create did not finish after the pause committed")
+	}
+}
+
+// TestExecutionRepositoryConcurrentCreatesDoNotBlock: el bloqueo de Create es
+// compartido, así que otra ejecución en curso sobre el mismo workflow no lo
+// frena.
+func TestExecutionRepositoryConcurrentCreatesDoNotBlock(t *testing.T) {
+	f := newExecutionFixture(t)
+	ctx := context.Background()
+	tx, err := f.pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	if _, err := tx.Exec(ctx, `SELECT id FROM workflows WHERE id = $1 FOR SHARE`, f.flow.ID()); err != nil {
+		t.Fatalf("share-lock workflow: %v", err)
+	}
+	createCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+	if err := f.repo.Create(createCtx, f.manualExecution(workspaceID)); err != nil {
+		t.Fatalf("Create blocked behind another shared lock: %v", err)
+	}
+}
+
+// waitForLockWait espera a que alguna sesión de la base quede esperando un
+// bloqueo. Si la operación de done termina antes, no estaba esperando.
+func waitForLockWait(t *testing.T, pool *pgxpool.Pool, done <-chan error) {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		select {
+		case err := <-done:
+			t.Fatalf("the operation did not wait for the lock (err %v)", err)
+		default:
+		}
+		var waiting int
+		err := pool.QueryRow(context.Background(), `
+			SELECT count(*) FROM pg_stat_activity
+			WHERE datname = current_database() AND wait_event_type = 'Lock'`).Scan(&waiting)
+		if err != nil {
+			t.Fatalf("read pg_stat_activity: %v", err)
+		}
+		if waiting > 0 {
+			return
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	t.Fatal("no session waited for the lock")
+}
+
 // TestExecutionRepositoryFencing: un worker cuyo lease venció y fue retomado
 // por otro no puede escribir su resultado tardío.
 func TestExecutionRepositoryFencing(t *testing.T) {

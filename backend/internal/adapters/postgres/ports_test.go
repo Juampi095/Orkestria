@@ -16,6 +16,7 @@ var (
 	_ auth.OwnerStore            = (*UserRepository)(nil)
 	_ execution.ExecutionStore   = (*ExecutionRepository)(nil)
 	_ execution.JobQueue         = (*ExecutionRepository)(nil)
+	_ execution.WebhookStore     = (*WebhookRepository)(nil)
 	_ execution.WorkflowReader   = (*WorkflowRepository)(nil)
 	_ execution.MembershipReader = (*MembershipRepository)(nil)
 )

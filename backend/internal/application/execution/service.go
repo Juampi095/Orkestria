@@ -17,14 +17,12 @@ import (
 	"github.com/Juampi095/Orkestria/backend/internal/domain/workflow"
 )
 
-// Errores propios de estos casos de uso. Los de persistencia (por ejemplo
-// domain.ErrExecutionNotFound o workflow.ErrWorkflowNotFound) se devuelven tal cual.
+// Errores propios de estos casos de uso. Los del dominio y la persistencia
+// (por ejemplo domain.ErrWorkflowNotActive, domain.ErrExecutionNotFound o
+// workflow.ErrWorkflowNotFound) se devuelven tal cual.
 var (
 	// ErrForbidden: el actor no es miembro del workspace o su rol no alcanza.
 	ErrForbidden = errors.New("forbidden")
-	// ErrWorkflowNotActive: solo un workflow ACTIVE acepta ejecuciones nuevas
-	// (decisión D10).
-	ErrWorkflowNotActive = errors.New("workflow is not active")
 	// ErrTriggerNotManual: la versión publicada empieza con otro trigger; sus
 	// nodos esperan la salida de ese trigger, no la de una corrida manual.
 	ErrTriggerNotManual = errors.New("published version does not start with a manual trigger")
@@ -41,7 +39,11 @@ type Actor struct {
 
 // ExecutionStore es la persistencia de ejecuciones que usan estos casos de uso.
 type ExecutionStore interface {
+	// Create devuelve domain.ErrWorkflowNotActive si el workflow dejó de estar
+	// ACTIVE antes de crear la ejecución (lo verifica en su transacción), y
+	// domain.ErrDuplicateIdempotencyKey si la clave ya se usó en ese webhook.
 	Create(ctx context.Context, n domain.NewExecution) error
+	FindByIdempotencyKey(ctx context.Context, webhookEndpointID, key string) (domain.Execution, error)
 	RequestCancel(ctx context.Context, workspaceID, executionID string, now time.Time) (domain.Execution, error)
 	Get(ctx context.Context, workspaceID, executionID string) (domain.Execution, error)
 	// List devuelve hasta limit ejecuciones en orden (created_at DESC, id
@@ -67,14 +69,18 @@ type MembershipReader interface {
 	Role(ctx context.Context, workspaceID, userID string) (identity.Role, error)
 }
 
-// Dependencies agrupa lo que necesita el servicio. NewID y Now se inyectan
-// para que los tests sean deterministas.
+// Dependencies agrupa lo que necesita el servicio. NewID, NewToken y Now se
+// inyectan para que los tests sean deterministas.
 type Dependencies struct {
 	Executions ExecutionStore
+	Webhooks   WebhookStore
 	Workflows  WorkflowReader
 	Members    MembershipReader
 	NewID      func() string
-	Now        func() time.Time
+	// NewToken devuelve size bytes aleatorios de crypto/rand en base64url
+	// (ids.NewToken): el public_id y el secreto de los webhooks.
+	NewToken func(size int) string
+	Now      func() time.Time
 }
 
 // Service implementa los casos de uso de ejecución.
@@ -97,39 +103,49 @@ func (s *Service) StartManual(ctx context.Context, actor Actor, workflowID strin
 	if err := s.authorize(ctx, actor, identity.Role.CanRunWorkflows); err != nil {
 		return domain.Execution{}, err
 	}
-	w, err := s.deps.Workflows.Get(ctx, actor.WorkspaceID, workflowID)
+	if len(payload) == 0 {
+		payload = emptyPayload
+	}
+	return s.startPublished(ctx, domain.NewExecution{
+		WorkspaceID:    actor.WorkspaceID,
+		WorkflowID:     workflowID,
+		TriggerType:    domain.TriggerManual,
+		TriggerPayload: payload,
+	}, workflow.NodeTriggerManual, ErrTriggerNotManual)
+}
+
+// startPublished encola una ejecución de la versión publicada del workflow
+// de n, que tiene que estar ACTIVE (si no, domain.ErrWorkflowNotActive) y
+// empezar con un trigger del tipo want (si no, errWrongTrigger). Completa en
+// n el id, la versión, el nodo trigger y el instante.
+//
+// El chequeo de ACTIVE de acá evita leer la versión de un workflow que no la
+// tiene (DRAFT) y da el error sin abrir una transacción. El que decide es el
+// de ExecutionStore.Create, dentro de su transacción: si el workflow se pausa
+// entre los dos, la ejecución se rechaza igual.
+func (s *Service) startPublished(ctx context.Context, n domain.NewExecution, want workflow.NodeType, errWrongTrigger error) (domain.Execution, error) {
+	w, err := s.deps.Workflows.Get(ctx, n.WorkspaceID, n.WorkflowID)
 	if err != nil {
 		return domain.Execution{}, err
 	}
-	// ACTIVE implica una versión publicada: solo Publish saca a un workflow
-	// de DRAFT. Si el workflow se pausa justo después de este chequeo, la
-	// ejecución se acepta igual: pausar frena las siguientes, no las aceptadas.
+	// ACTIVE implica una versión publicada: solo Publish saca a un workflow de DRAFT.
 	if w.Status() != workflow.StatusActive {
-		return domain.Execution{}, ErrWorkflowNotActive
+		return domain.Execution{}, domain.ErrWorkflowNotActive
 	}
-	version, err := s.deps.Workflows.GetVersion(ctx, actor.WorkspaceID, workflowID, w.PublishedVersionID())
+	version, err := s.deps.Workflows.GetVersion(ctx, n.WorkspaceID, n.WorkflowID, w.PublishedVersionID())
 	if err != nil {
 		return domain.Execution{}, fmt.Errorf("read published version: %w", err)
 	}
 	trigger, ok := version.Definition().Trigger()
-	if !ok || trigger.Type != workflow.NodeTriggerManual {
-		return domain.Execution{}, ErrTriggerNotManual
-	}
-	if len(payload) == 0 {
-		payload = emptyPayload
+	if !ok || trigger.Type != want {
+		return domain.Execution{}, errWrongTrigger
 	}
 
-	n := domain.NewExecution{
-		ID:                s.deps.NewID(),
-		WorkspaceID:       actor.WorkspaceID,
-		WorkflowID:        workflowID,
-		WorkflowVersionID: version.ID(),
-		TriggerType:       domain.TriggerManual,
-		TriggerPayload:    payload,
-		TriggerNodeID:     trigger.ID,
-		TriggerNodeType:   string(trigger.Type),
-		Now:               s.deps.Now(),
-	}
+	n.ID = s.deps.NewID()
+	n.WorkflowVersionID = version.ID()
+	n.TriggerNodeID = trigger.ID
+	n.TriggerNodeType = string(trigger.Type)
+	n.Now = s.deps.Now()
 	if err := s.deps.Executions.Create(ctx, n); err != nil {
 		return domain.Execution{}, err
 	}
@@ -138,9 +154,11 @@ func (s *Service) StartManual(ctx context.Context, actor Actor, workflowID strin
 		WorkspaceID:       n.WorkspaceID,
 		WorkflowID:        n.WorkflowID,
 		WorkflowVersionID: n.WorkflowVersionID,
+		WebhookEndpointID: n.WebhookEndpointID,
 		TriggerType:       n.TriggerType,
 		Status:            domain.StatusQueued,
 		TriggerPayload:    n.TriggerPayload,
+		IdempotencyKey:    n.IdempotencyKey,
 		CreatedAt:         n.Now,
 	}, nil
 }

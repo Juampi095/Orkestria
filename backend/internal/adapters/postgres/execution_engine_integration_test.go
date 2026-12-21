@@ -3,6 +3,7 @@ package postgres
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"reflect"
 	"slices"
 	"testing"
@@ -38,6 +39,21 @@ const routingDefinition = `{
     {"id": "e2", "source_node_id": "shape", "source_port": "next", "target_node_id": "check"},
     {"id": "e3", "source_node_id": "check", "source_port": "true", "target_node_id": "tag"}
   ]
+}`
+
+// webhookDefinition: el webhook recibe un lead y el transform lo arma con
+// datos del body, la query y los headers.
+const webhookDefinition = `{
+  "schema_version": "1.0",
+  "nodes": [
+    {"id": "hook", "type": "trigger.webhook"},
+    {"id": "shape", "type": "data.transform", "config": {"fields": {
+      "email": {"kind": "reference", "node_id": "hook", "path": "/body/email"},
+      "source": {"kind": "reference", "node_id": "hook", "path": "/query/src"},
+      "agent": {"kind": "reference", "node_id": "hook", "path": "/headers/user-agent"}
+    }}}
+  ],
+  "edges": [{"id": "e1", "source_node_id": "hook", "source_port": "next", "target_node_id": "shape"}]
 }`
 
 // httpDefinition usa un nodo que todavía no tiene runner (llega en M3).
@@ -98,8 +114,8 @@ func newEngineEnv(t *testing.T, definition string) *engineEnv {
 	clock := func() time.Time { return env.now }
 	env.queue = &claimHookQueue{ExecutionRepository: env.repo}
 	env.svc = appexec.NewService(appexec.Dependencies{
-		Executions: env.repo, Workflows: workflows, Members: NewMembershipRepository(pool),
-		NewID: ids.NewUUID, Now: clock,
+		Executions: env.repo, Webhooks: NewWebhookRepository(pool), Workflows: workflows,
+		Members: NewMembershipRepository(pool), NewID: ids.NewUUID, NewToken: ids.NewToken, Now: clock,
 	})
 	env.engine = appexec.NewEngine(appexec.EngineDependencies{
 		Queue: env.queue, Versions: workflows, WorkerID: "worker-test", Now: clock,
@@ -361,5 +377,73 @@ func TestEngineRuntimeLimitWithPostgres(t *testing.T) {
 	nodes := env.nodes(t, id)
 	if got := nodeError(t, nodes[len(nodes)-1]); got.Code != appexec.CodeExecutionTimeout {
 		t.Errorf("error = %+v, want %s", got, appexec.CodeExecutionTimeout)
+	}
+}
+
+// TestEngineWebhookLifecycle recorre el webhook de punta a punta con los
+// repositorios reales: crear, disparar, deduplicar, rotar y procesar.
+func TestEngineWebhookLifecycle(t *testing.T) {
+	env := newEngineEnv(t, webhookDefinition)
+	ctx := context.Background()
+	creds, err := env.svc.RotateWebhook(ctx, env.actor, env.workflowID)
+	if err != nil {
+		t.Fatalf("create webhook: %v", err)
+	}
+	req := appexec.WebhookRequest{
+		Body:           json.RawMessage(`{"email": "ana@example.com"}`),
+		Query:          map[string]string{"src": "ads"},
+		Headers:        map[string]string{"user-agent": "curl/8"},
+		IdempotencyKey: "lead-1",
+	}
+	first, err := env.svc.StartFromWebhook(ctx, creds.Endpoint.PublicID, creds.Secret, req)
+	if err != nil || first.Replayed {
+		t.Fatalf("first request: %+v, %v", first, err)
+	}
+
+	replay, err := env.svc.StartFromWebhook(ctx, creds.Endpoint.PublicID, creds.Secret, req)
+	if err != nil || !replay.Replayed || replay.Execution.ID != first.Execution.ID {
+		t.Fatalf("replay = %+v, %v; want the first execution", replay, err)
+	}
+
+	rotated, err := env.svc.RotateWebhook(ctx, env.actor, env.workflowID)
+	if err != nil {
+		t.Fatalf("rotate: %v", err)
+	}
+	if rotated.Endpoint.PublicID != creds.Endpoint.PublicID || rotated.Secret == creds.Secret {
+		t.Fatalf("rotation must keep the URL and change the secret: %+v", rotated)
+	}
+	if _, err := env.svc.StartFromWebhook(ctx, creds.Endpoint.PublicID, creds.Secret, req); !errors.Is(err, execution.ErrWebhookNotFound) {
+		t.Errorf("old secret after rotating: err = %v, want ErrWebhookNotFound", err)
+	}
+	// La clave sigue valiendo después de rotar: es el mismo endpoint.
+	again, err := env.svc.StartFromWebhook(ctx, creds.Endpoint.PublicID, rotated.Secret, req)
+	if err != nil || !again.Replayed || again.Execution.ID != first.Execution.ID {
+		t.Errorf("replay with the new secret = %+v, %v", again, err)
+	}
+
+	env.drain(t)
+	e := env.execution(t, first.Execution.ID)
+	if e.Status != execution.StatusSucceeded || e.TriggerType != execution.TriggerWebhook || e.IdempotencyKey != "lead-1" {
+		t.Fatalf("execution = %+v", e)
+	}
+	assertSameJSON(t, "final output", e.FinalOutput, `{"email": "ana@example.com", "source": "ads", "agent": "curl/8"}`)
+	if got := nodeSummary(env.nodes(t, e.ID)); !slices.Equal(got, []string{"hook:SUCCEEDED", "shape:SUCCEEDED"}) {
+		t.Errorf("nodes = %v", got)
+	}
+}
+
+func TestEngineWebhookRejectedWhenPaused(t *testing.T) {
+	env := newEngineEnv(t, webhookDefinition)
+	ctx := context.Background()
+	creds, err := env.svc.RotateWebhook(ctx, env.actor, env.workflowID)
+	if err != nil {
+		t.Fatalf("create webhook: %v", err)
+	}
+	if _, err := env.repo.pool.Exec(ctx, `UPDATE workflows SET status = 'PAUSED' WHERE id = $1`, env.workflowID); err != nil {
+		t.Fatal(err)
+	}
+	_, err = env.svc.StartFromWebhook(ctx, creds.Endpoint.PublicID, creds.Secret, appexec.WebhookRequest{Body: json.RawMessage(`{}`)})
+	if !errors.Is(err, execution.ErrWorkflowNotActive) {
+		t.Fatalf("err = %v, want ErrWorkflowNotActive", err)
 	}
 }

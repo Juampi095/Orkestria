@@ -93,13 +93,16 @@ func newVersion(t *testing.T, definition string) *workflow.Version {
 
 // fakeExecutions registra lo que le pide el servicio y devuelve lo configurado.
 type fakeExecutions struct {
-	created    []domain.NewExecution
-	createErr  error
-	executions map[string]domain.Execution // por id, todas en workspaceID
-	cancelErr  error
-	cancelAt   time.Time
-	list       []domain.Execution
-	listCall   struct {
+	created      []domain.NewExecution
+	createErr    error
+	beforeCreate func()                      // simula lo que otro request hace justo antes del INSERT
+	byKey        map[string]domain.Execution // por "endpoint/clave"
+	findErr      error
+	executions   map[string]domain.Execution // por id, todas en workspaceID
+	cancelErr    error
+	cancelAt     time.Time
+	list         []domain.Execution
+	listCall     struct {
 		filter domain.ExecutionFilter
 		after  *domain.ExecutionCursor
 		limit  int
@@ -111,11 +114,26 @@ type fakeExecutions struct {
 
 func (f *fakeExecutions) Create(_ context.Context, n domain.NewExecution) error {
 	f.calls++
+	if f.beforeCreate != nil {
+		f.beforeCreate()
+	}
 	if f.createErr != nil {
 		return f.createErr
 	}
 	f.created = append(f.created, n)
 	return nil
+}
+
+func (f *fakeExecutions) FindByIdempotencyKey(_ context.Context, endpointID, key string) (domain.Execution, error) {
+	f.calls++
+	if f.findErr != nil {
+		return domain.Execution{}, f.findErr
+	}
+	e, ok := f.byKey[endpointID+"/"+key]
+	if !ok {
+		return domain.Execution{}, domain.ErrExecutionNotFound
+	}
+	return e, nil
 }
 
 func (f *fakeExecutions) RequestCancel(_ context.Context, ws, id string, now time.Time) (domain.Execution, error) {
@@ -217,4 +235,56 @@ func (q *fakeQueue) CancelClaimed(context.Context, domain.Claim, time.Time) erro
 
 func (q *fakeQueue) SucceededOutputs(context.Context, string) (map[string]json.RawMessage, error) {
 	return q.outputs, q.outputsErr
+}
+
+// fakeWebhooks guarda a lo sumo un webhook, como la tabla (uno por workflow).
+type fakeWebhooks struct {
+	endpoint  *domain.WebhookEndpoint
+	rotations []domain.WebhookRotation
+	err       error // lo devuelven todos los métodos
+	calls     int
+}
+
+func (f *fakeWebhooks) Rotate(_ context.Context, rot domain.WebhookRotation) (domain.WebhookEndpoint, error) {
+	f.calls++
+	if f.err != nil {
+		return domain.WebhookEndpoint{}, f.err
+	}
+	f.rotations = append(f.rotations, rot)
+	if f.endpoint == nil {
+		f.endpoint = &domain.WebhookEndpoint{
+			ID: rot.ID, WorkspaceID: rot.WorkspaceID, WorkflowID: rot.WorkflowID, PublicID: rot.PublicID, CreatedAt: rot.Now,
+		}
+	}
+	f.endpoint.SecretHash, f.endpoint.Enabled, f.endpoint.UpdatedAt = rot.SecretHash, true, rot.Now
+	return f.metadata(), nil
+}
+
+func (f *fakeWebhooks) GetByWorkflow(_ context.Context, ws, wf string) (domain.WebhookEndpoint, error) {
+	f.calls++
+	if f.err != nil {
+		return domain.WebhookEndpoint{}, f.err
+	}
+	if f.endpoint == nil || f.endpoint.WorkspaceID != ws || f.endpoint.WorkflowID != wf {
+		return domain.WebhookEndpoint{}, domain.ErrWebhookNotFound
+	}
+	return f.metadata(), nil
+}
+
+func (f *fakeWebhooks) FindEnabledByPublicID(_ context.Context, publicID string) (domain.WebhookEndpoint, error) {
+	f.calls++
+	if f.err != nil {
+		return domain.WebhookEndpoint{}, f.err
+	}
+	if f.endpoint == nil || !f.endpoint.Enabled || f.endpoint.PublicID != publicID {
+		return domain.WebhookEndpoint{}, domain.ErrWebhookNotFound
+	}
+	return *f.endpoint, nil
+}
+
+// metadata devuelve el webhook sin el hash, como el repositorio real.
+func (f *fakeWebhooks) metadata() domain.WebhookEndpoint {
+	e := *f.endpoint
+	e.SecretHash = nil
+	return e
 }

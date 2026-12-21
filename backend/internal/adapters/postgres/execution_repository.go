@@ -13,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/Juampi095/Orkestria/backend/internal/domain/execution"
+	"github.com/Juampi095/Orkestria/backend/internal/domain/workflow"
 )
 
 // ExecutionRepository persiste ejecuciones y es, además, la cola durable de
@@ -43,10 +44,14 @@ func NewExecutionRepository(pool *pgxpool.Pool) *ExecutionRepository {
 var emptyObject = json.RawMessage(`{}`)
 
 // Create guarda la ejecución en QUEUED, su nodo trigger y el job que lo
-// procesa, en una transacción. Una Idempotency-Key repetida en el mismo
-// webhook devuelve execution.ErrDuplicateIdempotencyKey.
+// procesa, en una transacción. Si el workflow ya no está ACTIVE devuelve
+// execution.ErrWorkflowNotActive; una Idempotency-Key repetida en el mismo
+// webhook, execution.ErrDuplicateIdempotencyKey.
 func (r *ExecutionRepository) Create(ctx context.Context, n execution.NewExecution) error {
 	err := pgx.BeginFunc(ctx, r.pool, func(tx pgx.Tx) error {
+		if err := lockActiveWorkflow(ctx, tx, n.WorkspaceID, n.WorkflowID); err != nil {
+			return err
+		}
 		_, err := tx.Exec(ctx, `
 			INSERT INTO workflow_executions (id, workspace_id, workflow_id, workflow_version_id, webhook_endpoint_id,
 				trigger_type, status, trigger_payload, idempotency_key, created_at)
@@ -65,11 +70,33 @@ func (r *ExecutionRepository) Create(ctx context.Context, n execution.NewExecuti
 		}
 		return enqueueNode(ctx, tx, n.ID, execution.NextNode{NodeID: n.TriggerNodeID, NodeType: n.TriggerNodeType}, n.Now)
 	})
-	if errors.Is(err, execution.ErrDuplicateIdempotencyKey) {
+	if errors.Is(err, execution.ErrDuplicateIdempotencyKey) || errors.Is(err, execution.ErrWorkflowNotActive) {
 		return err
 	}
 	if err != nil {
 		return fmt.Errorf("create execution: %w", err)
+	}
+	return nil
+}
+
+// lockActiveWorkflow verifica que el workflow siga ACTIVE y lo bloquea en
+// modo compartido hasta el fin de la transacción. Pausar o archivar toman la
+// fila con FOR UPDATE (WorkflowRepository), que choca con FOR SHARE: si la
+// pausa confirmó antes, acá ya se ve PAUSED; si llega después, espera a que
+// esta ejecución quede creada. Sin el bloqueo, una ejecución podría crearse
+// sobre un workflow que se pausó entre el chequeo del caso de uso y el INSERT.
+// Varias ejecuciones a la vez no se bloquean entre sí: FOR SHARE es compatible
+// consigo mismo.
+func lockActiveWorkflow(ctx context.Context, tx pgx.Tx, workspaceID, workflowID string) error {
+	var active bool
+	err := tx.QueryRow(ctx, `
+		SELECT true FROM workflows WHERE workspace_id = $1 AND id = $2 AND status = $3 FOR SHARE`,
+		workspaceID, workflowID, workflow.StatusActive).Scan(&active)
+	if isNotFound(err) {
+		return execution.ErrWorkflowNotActive
+	}
+	if err != nil {
+		return fmt.Errorf("lock workflow: %w", err)
 	}
 	return nil
 }
