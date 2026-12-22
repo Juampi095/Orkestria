@@ -232,7 +232,8 @@ func TestRunReapsAtStartAndPeriodically(t *testing.T) {
 		case 1:
 			return 3, nil
 		case 2:
-			return 0, errors.New("recover expired leases: connection refused")
+			// Recuperó dos y falló con uno: se registran ambas cosas.
+			return 2, errors.New("recover expired leases: job j-9: fail node: execution is FAILED, want RUNNING")
 		default:
 			return 0, nil
 		}
@@ -253,6 +254,7 @@ func TestRunReapsAtStartAndPeriodically(t *testing.T) {
 	for _, want := range []string{
 		`"level":"WARN","msg":"recovered jobs with expired leases","count":3`,
 		`"level":"ERROR","msg":"lease recovery failed"`,
+		`"level":"WARN","msg":"recovered jobs with expired leases","count":2`,
 	} {
 		if !strings.Contains(out, want) {
 			t.Errorf("logs do not contain %s\nlogs:\n%s", want, out)

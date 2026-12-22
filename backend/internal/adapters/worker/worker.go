@@ -84,8 +84,10 @@ func work(ctx, workCtx context.Context, logger *slog.Logger, p Processor, pollIn
 	}
 }
 
-// processOne procesa un job y registra lo que salió mal. Un panic en un nodo
-// no tira el proceso: se registra y el job lo recupera el reaper.
+// processOne procesa un job y registra lo que salió mal. El motor ya convierte
+// el panic de un nodo en un fallo registrado; este recover es la última red
+// para uno fuera de ese tramo (por ejemplo al tomar el job o al registrar el
+// fallo): no tira el proceso y el job, si se tomó, lo recupera el reaper.
 func processOne(ctx context.Context, logger *slog.Logger, p Processor) (processed bool) {
 	defer func() {
 		if v := recover(); v != nil {
@@ -109,11 +111,12 @@ func processOne(ctx context.Context, logger *slog.Logger, p Processor) (processe
 // después cada interval.
 func reap(ctx, workCtx context.Context, logger *slog.Logger, r Reaper, interval time.Duration) {
 	for {
+		// Con error puede haber recuperado otros jobs igual: se registran ambos.
 		n, err := r.RecoverExpiredLeases(workCtx)
-		switch {
-		case err != nil:
+		if err != nil {
 			logger.Error("lease recovery failed", slog.Any("error", err))
-		case n > 0:
+		}
+		if n > 0 {
 			logger.Warn("recovered jobs with expired leases", slog.Int("count", n))
 		}
 		if !sleep(ctx, interval) {
