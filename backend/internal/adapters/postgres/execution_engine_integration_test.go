@@ -56,12 +56,12 @@ const webhookDefinition = `{
   "edges": [{"id": "e1", "source_node_id": "hook", "source_port": "next", "target_node_id": "shape"}]
 }`
 
-// httpDefinition usa un nodo que todavía no tiene runner (llega en M3).
-const httpDefinition = `{
+// classifyDefinition usa un nodo que todavía no tiene runner (llega en M4).
+const classifyDefinition = `{
   "schema_version": "1.0",
   "nodes": [
     {"id": "start", "type": "trigger.manual"},
-    {"id": "call", "type": "action.http", "config": {"method": "GET", "url": "https://example.com/leads"}}
+    {"id": "call", "type": "ai.classify", "config": {"input": {"kind": "reference", "node_id": "start", "path": "/payload"}, "categories": ["sales", "support"]}}
   ],
   "edges": [{"id": "e1", "source_node_id": "start", "source_port": "next", "target_node_id": "call"}]
 }`
@@ -290,7 +290,7 @@ func TestEngineFailsNodesWithPostgres(t *testing.T) {
 		// llegara a la salida, el Complete fallaría y el job quedaría trabado.
 		{"number out of range", toNumberDefinition, `{"n": "1e200000"}`,
 			[]string{"start:SUCCEEDED", "parse:FAILED"}, "invalid_number"},
-		{"node without runner", httpDefinition, `{}`,
+		{"node without runner", classifyDefinition, `{}`,
 			[]string{"start:SUCCEEDED", "call:FAILED"}, appexec.CodeUnsupportedNode},
 		{"type mismatch at runtime", routingDefinition, `{"email": 42}`,
 			[]string{"start:SUCCEEDED", "shape:FAILED"}, "type_mismatch"},

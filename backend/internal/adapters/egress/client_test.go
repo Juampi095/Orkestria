@@ -32,11 +32,16 @@ func newLocalServer(t *testing.T, h http.Handler) (string, uint16, *atomic.Int32
 	if err != nil {
 		t.Fatal(err)
 	}
-	port, err := strconv.ParseUint(u.Port(), 10, 16)
+	return srv.URL, mustPort(t, u.Port()), &hits
+}
+
+func mustPort(t *testing.T, text string) uint16 {
+	t.Helper()
+	port, err := strconv.ParseUint(text, 10, 16)
 	if err != nil {
 		t.Fatal(err)
 	}
-	return srv.URL, uint16(port), &hits
+	return uint16(port)
 }
 
 // policyFor es la política por defecto con el puerto del servidor de prueba

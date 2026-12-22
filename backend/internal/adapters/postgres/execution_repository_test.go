@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -283,7 +284,7 @@ func TestExecutionRepositoryRetryWaitsUntilAvailable(t *testing.T) {
 		t.Fatalf("node %s, job %s", n.Status, f.jobStatus(t, n.ID))
 	}
 	var stored execution.NodeError
-	if err := json.Unmarshal(n.Error, &stored); err != nil || stored != *nodeErr {
+	if err := json.Unmarshal(n.Error, &stored); err != nil || !reflect.DeepEqual(stored, *nodeErr) {
 		t.Errorf("stored error = %s (%v)", n.Error, err)
 	}
 	if early := f.claim(t, "w1", retryAt.Add(-time.Millisecond)); early != nil {

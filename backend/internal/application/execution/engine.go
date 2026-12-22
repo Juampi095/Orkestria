@@ -20,6 +20,11 @@ const (
 	// MaxRuntime es la duración máxima de una ejecución, contada desde que un
 	// worker tomó su trigger (el tiempo en cola antes de empezar no cuenta).
 	MaxRuntime = 10 * time.Minute
+	// MaxNodeDuration acota cuánto corre un nodo, lecturas incluidas: el
+	// mayor timeout de un nodo es 30 s (ai.*, spec §5.6), y el margen hasta
+	// LeaseDuration queda para registrar el resultado antes de que otro
+	// worker pueda retomar el job.
+	MaxNodeDuration = 30 * time.Second
 )
 
 // Códigos de error que produce el motor; quedan en el historial del nodo.
@@ -52,6 +57,7 @@ type JobQueue interface {
 type EngineDependencies struct {
 	Queue    JobQueue
 	Versions VersionReader
+	HTTP     HTTPClient
 	WorkerID string
 	Now      func() time.Time
 	Jitter   func() float64
@@ -110,7 +116,7 @@ func (e *Engine) process(ctx context.Context, c domain.Claim, claimedAt time.Tim
 	}
 	if started := c.Execution.StartedAt; started != nil && claimedAt.Sub(*started) >= MaxRuntime {
 		return e.fail(ctx, c, nil, domain.PermanentError(CodeExecutionTimeout,
-			"the execution exceeded its maximum runtime of %s", MaxRuntime))
+			"the execution exceeded its maximum runtime of %s", MaxRuntime), domain.DefaultMaxAttempts)
 	}
 
 	s, err := e.run(ctx, c)
@@ -130,7 +136,7 @@ func (e *Engine) process(ctx context.Context, c domain.Claim, claimedAt time.Tim
 			return e.failInternal(ctx, c, fmt.Errorf("complete node %s: %w", c.NodeID, err))
 		}
 	case errors.As(err, &nodeErr):
-		return e.fail(ctx, c, s.input, nodeErr)
+		return e.fail(ctx, c, s.input, nodeErr, s.maxAttempts)
 	default:
 		return e.failInternal(ctx, c, fmt.Errorf("process node %s: %w", c.NodeID, err))
 	}
@@ -141,7 +147,7 @@ func (e *Engine) process(ctx context.Context, c domain.Claim, claimedAt time.Tim
 // usuario); vuelve al llamador para que lo registre en los logs.
 func (e *Engine) failInternal(ctx context.Context, c domain.Claim, cause error) error {
 	internal := domain.RetryableError(CodeInternalError, "the engine could not process this node")
-	if failErr := e.fail(ctx, c, nil, internal); failErr != nil {
+	if failErr := e.fail(ctx, c, nil, internal, domain.DefaultMaxAttempts); failErr != nil {
 		return errors.Join(cause, failErr)
 	}
 	return cause
@@ -161,10 +167,11 @@ func (e *Engine) RecoverExpiredLeases(ctx context.Context) (int, error) {
 	return n, nil
 }
 
-// fail registra el fallo de un intento y decide si se reintenta.
-func (e *Engine) fail(ctx context.Context, c domain.Claim, input json.RawMessage, nodeErr *domain.NodeError) error {
+// fail registra el fallo de un intento y decide si se reintenta, con los
+// intentos que admite el nodo.
+func (e *Engine) fail(ctx context.Context, c domain.Claim, input json.RawMessage, nodeErr *domain.NodeError, maxAttempts int) error {
 	f := domain.Failure{Input: input, Error: nodeErr, Now: e.deps.Now()}
-	if domain.ShouldRetry(nodeErr, c.Attempt, domain.DefaultMaxAttempts) {
+	if domain.ShouldRetry(nodeErr, c.Attempt, maxAttempts) {
 		retryAt := f.Now.Add(domain.RetryDelay(c.Attempt, e.deps.Jitter()))
 		f.RetryAt = &retryAt
 	}
@@ -175,36 +182,43 @@ func (e *Engine) fail(ctx context.Context, c domain.Claim, input json.RawMessage
 }
 
 // step es el resultado de ejecutar un nodo. input nil se guarda como {}.
+// input y maxAttempts valen también cuando el nodo falla.
 type step struct {
-	input  json.RawMessage
-	output json.RawMessage
-	next   *domain.NextNode
+	input       json.RawMessage
+	output      json.RawMessage
+	next        *domain.NextNode
+	maxAttempts int
 }
 
 // run ejecuta el nodo del job y elige el nodo siguiente. Devuelve un
 // *domain.NodeError si falló el nodo, u otro error si falló la infraestructura.
 func (e *Engine) run(ctx context.Context, c domain.Claim) (step, error) {
+	s := step{maxAttempts: domain.DefaultMaxAttempts}
 	x := c.Execution
 	version, err := e.deps.Versions.GetVersion(ctx, x.WorkspaceID, x.WorkflowID, x.WorkflowVersionID)
 	if err != nil {
-		return step{}, fmt.Errorf("read workflow version: %w", err)
+		return s, fmt.Errorf("read workflow version: %w", err)
 	}
 	def := version.Definition()
 	node, ok := def.Node(c.NodeID)
 	if !ok {
-		return step{}, domain.PermanentError(CodeInvalidDefinition, "node %q is not in the workflow version", c.NodeID)
+		return s, domain.PermanentError(CodeInvalidDefinition, "node %q is not in the workflow version", c.NodeID)
+	}
+	if n, ok := node.MaxAttemptsOverride(); ok {
+		s.maxAttempts = n
 	}
 
-	r, err := e.runNode(ctx, x, node)
-	if err != nil {
-		return step{}, err
-	}
-	s := step{}
+	nodeCtx, cancel := context.WithTimeout(ctx, MaxNodeDuration)
+	defer cancel()
+	r, runErr := e.runNode(nodeCtx, c, node)
 	if s.input, err = encode(r.input); err != nil {
-		return step{}, err
+		return s, err
+	}
+	if runErr != nil {
+		return s, runErr
 	}
 	if s.output, err = encode(r.output); err != nil {
-		return step{}, err
+		return s, err
 	}
 	if next, ok := def.Successor(node.ID, r.port); ok {
 		s.next = &domain.NextNode{NodeID: next.ID, NodeType: string(next.Type)}
@@ -221,7 +235,8 @@ type nodeResult struct {
 }
 
 // runNode elige el runner según el tipo de nodo.
-func (e *Engine) runNode(ctx context.Context, x domain.Execution, node workflow.Node) (nodeResult, error) {
+func (e *Engine) runNode(ctx context.Context, c domain.Claim, node workflow.Node) (nodeResult, error) {
+	x := c.Execution
 	switch node.Type {
 	case workflow.NodeTriggerManual:
 		return nodeResult{output: manualTriggerOutput(x), port: workflow.PortNext}, nil
@@ -256,9 +271,15 @@ func (e *Engine) runNode(ctx context.Context, x domain.Execution, node workflow.
 			port = workflow.PortTrue
 		}
 		return nodeResult{input: result.Operands, output: map[string]any{"matched": result.Matched}, port: port}, nil
+	case workflow.NodeActionHTTP:
+		out, err := e.outputs(ctx, x.ID)
+		if err != nil {
+			return nodeResult{}, err
+		}
+		return e.runHTTP(ctx, c.NodeExecutionID, node, out)
 	default:
-		// action.http y ai.* llegan en M3 y M4. Mientras tanto, una versión
-		// publicada que los use falla en ese nodo, sin reintentos.
+		// ai.* llega en M4. Mientras tanto, una versión publicada que lo use
+		// falla en ese nodo, sin reintentos.
 		return nodeResult{}, domain.PermanentError(CodeUnsupportedNode, "node type %s cannot run yet", node.Type)
 	}
 }

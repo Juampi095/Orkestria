@@ -241,6 +241,24 @@ func (q *fakeQueue) SucceededOutputs(context.Context, string) (map[string]json.R
 	return q.outputs, q.outputsErr
 }
 
+// fakeHTTP registra los requests y devuelve resp/err, o lo que decida do.
+type fakeHTTP struct {
+	requests []OutboundRequest
+	deadline time.Time // la del contexto del último request
+	resp     OutboundResponse
+	err      error
+	do       func(ctx context.Context) (OutboundResponse, error)
+}
+
+func (h *fakeHTTP) Do(ctx context.Context, req OutboundRequest) (OutboundResponse, error) {
+	h.requests = append(h.requests, req)
+	h.deadline, _ = ctx.Deadline()
+	if h.do != nil {
+		return h.do(ctx)
+	}
+	return h.resp, h.err
+}
+
 // fakeWebhooks guarda a lo sumo un webhook, como la tabla (uno por workflow).
 type fakeWebhooks struct {
 	endpoint  *domain.WebhookEndpoint

@@ -207,12 +207,17 @@ func (r response) decode(dst any) {
 // createPublished crea un workflow en el workspace y publica su versión 1.
 func (e *apiEnv) createPublished(s session, workspace, name string) (workflowID, versionID string) {
 	e.t.Helper()
+	return e.createPublishedWith(s, workspace, name, publishableDefinition)
+}
+
+func (e *apiEnv) createPublishedWith(s session, workspace, name, definition string) (workflowID, versionID string) {
+	e.t.Helper()
 	var created struct {
 		Workflow struct{ ID string } `json:"workflow"`
 		Version  struct{ ID string } `json:"version"`
 	}
 	e.do(http.MethodPost, "/api/v1/workflows", s.token, workspace,
-		fmt.Sprintf(`{"name": %q, "definition": %s}`, name, publishableDefinition)).
+		fmt.Sprintf(`{"name": %q, "definition": %s}`, name, definition)).
 		expect(http.StatusCreated).decode(&created)
 	e.do(http.MethodPost, "/api/v1/workflows/"+created.Workflow.ID+"/publish", s.token, workspace,
 		fmt.Sprintf(`{"version_id": %q}`, created.Version.ID)).expect(http.StatusOK)

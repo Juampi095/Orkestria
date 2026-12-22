@@ -859,8 +859,14 @@ components:
           description: The last failed attempt; cleared when a retry succeeds (the history stays in the events).
           properties:
             kind: { type: string, enum: [permanent, retryable] }
-            code: { type: string, description: "Stable, for example `type_mismatch`, `execution_timeout` or `unsupported_node`." }
+            code: { type: string, description: "Stable, for example `type_mismatch`, `execution_timeout`, `unsupported_node` or `http_status`." }
             message: { type: string }
+            details:
+              type: object
+              description: "Optional structured data to debug the failure. An `action.http` that got a non-2xx response sets `status_code` and, if the response had a body, `body_excerpt` (its first 256 bytes as text)."
+              properties:
+                status_code: { type: integer }
+                body_excerpt: { type: string }
         created_at: { type: string, format: date-time }
         started_at: { type: [string, "null"], format: date-time }
         finished_at: { type: [string, "null"], format: date-time }
