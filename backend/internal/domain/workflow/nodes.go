@@ -152,12 +152,20 @@ func parseHTTPConfig(raw json.RawMessage, l Limits) ([]locatedExpression, proble
 	validateStaticURL(c.URL, &ps)
 
 	var exprs []locatedExpression
+	// Los nombres de header no distinguen mayúsculas: "X-Trace" y "x-trace"
+	// son el mismo header y cuál se mandaría dependería del orden de un map.
+	seen := make(map[string]string, len(c.Headers))
 	// Ordenamos los nombres para que los problemas salgan en orden determinista.
 	for _, name := range slices.Sorted(maps.Keys(c.Headers)) {
 		path := "/headers/" + escapePointerToken(name)
+		lower := strings.ToLower(name)
+		first, repeated := seen[lower]
+		seen[lower] = name
 		switch {
 		case !validHeaderName(name):
 			ps.add(CodeInvalidValue, path, "invalid header name %q", name)
+		case repeated:
+			ps.add(CodeInvalidValue, path, "header %q repeats %q: header names are case-insensitive", name, first)
 		case looksLikeCredential(name):
 			ps.add(CodeSensitiveHeader, path, "header %q looks like it carries credentials, which must not be stored in a workflow", name)
 		case reservedHeader(name):
@@ -195,14 +203,28 @@ func validateStaticURL(raw string, ps *problems) {
 	if u.User != nil {
 		ps.add(CodeCredentialsInURL, "/url", "url must not embed credentials")
 	}
-	// Un query mal formado no impide el request (se manda tal cual): se
-	// revisan los nombres que se pudieron leer.
-	query, _ := url.ParseQuery(u.RawQuery)
-	for _, name := range slices.Sorted(maps.Keys(query)) {
+	for _, name := range queryParamNames(u.RawQuery) {
 		if looksLikeCredential(name) || credentialQueryParams[strings.ToLower(name)] {
 			ps.add(CodeCredentialsInURL, "/url", "query parameter %q looks like a credential, which must not be stored in a workflow", name)
 		}
 	}
+}
+
+// queryParamNames devuelve los nombres de parámetro del query, ordenados y
+// sin repetir. Separa también por ";": url.ParseQuery descarta en silencio
+// los pares que lo contienen, pero hay servidores que lo usan de separador y
+// leerían ?x=1;api_key=... como una credencial. La URL se manda tal cual, así
+// que un nombre mal escapado se revisa como está escrito.
+func queryParamNames(rawQuery string) []string {
+	names := map[string]bool{}
+	for pair := range strings.FieldsFuncSeq(rawQuery, func(r rune) bool { return r == '&' || r == ';' }) {
+		name, _, _ := strings.Cut(pair, "=")
+		if unescaped, err := url.QueryUnescape(name); err == nil {
+			name = unescaped
+		}
+		names[name] = true
+	}
+	return slices.Sorted(maps.Keys(names))
 }
 
 // validHeaderName aplica la gramática de token de RFC 9110 §5.6.2.

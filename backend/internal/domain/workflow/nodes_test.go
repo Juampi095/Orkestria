@@ -116,6 +116,19 @@ func TestNodeConfigValidation(t *testing.T) {
 			config: `{"method": "GET", "url": "https://x.io/items?api_key=a&Key=b&access_token=c&sig=d&q=e"}`,
 			want:   []string{"credentials_in_url@/url", "credentials_in_url@/url", "credentials_in_url@/url", "credentials_in_url@/url"},
 		},
+		{
+			name:   "http credential after a semicolon or escaped",
+			typ:    NodeActionHTTP,
+			config: `{"method": "GET", "url": "https://x.io/items?x=1;api_key=a&%74oken=b&bad=%zz"}`,
+			want:   []string{"credentials_in_url@/url", "credentials_in_url@/url"},
+		},
+		{
+			name: "http header repeated with other case",
+			typ:  NodeActionHTTP,
+			config: `{"method": "GET", "url": "https://x.io", "headers": {
+				"X-Trace": {"kind": "literal", "value": "a"}, "x-trace": {"kind": "literal", "value": "b"}}}`,
+			want: []string{"invalid_value@/headers/x-trace"},
+		},
 		{name: "http zero timeout", typ: NodeActionHTTP, config: `{"method": "GET", "url": "https://x.io", "timeout_ms": 0}`, want: []string{"invalid_value@/timeout_ms"}},
 		{name: "http timeout over max", typ: NodeActionHTTP, config: `{"method": "GET", "url": "https://x.io", "timeout_ms": 15001}`, want: []string{"invalid_value@/timeout_ms"}},
 		{
