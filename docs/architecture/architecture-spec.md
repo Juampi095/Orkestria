@@ -812,3 +812,11 @@ Decided while implementing the execution engine. The queue, leases, cancellation
 - **Error codes** added in this milestone: `execution_not_found` and `webhook_not_found` (404), `execution_finished`, `workflow_not_active` and `trigger_mismatch` (409), `invalid_idempotency_key` (400). An unknown `?status=` or a `?limit=` outside 1–100 is `400 bad_request`.
 - **Responses:** cancelling returns `200` with the execution. Creating or rotating a webhook returns `200` with `Cache-Control: no-store`, because the body carries the secret. `/nodes` and `/events` return `{items}` without a cursor.
 - **Webhook limits:** a query key or value, or an allowlisted header, longer than 256 characters, a NUL in the query, or more than 20 query keys answer `400 bad_request`. An `Idempotency-Key` longer than 255 characters or not valid UTF-8 answers `400 invalid_idempotency_key`.
+
+### Milestone 3 (2026-12-22)
+
+Decided while implementing the HTTP action and the user interface.
+
+- **Storable JSON:** the rules for JSON stored as-is (invalid UTF-8, NUL, unpaired surrogate escapes and numbers outside the supported range of Milestone 2) also apply to workflow definitions. A definition that breaks them answers `422` with the path of the value (`invalid_value`) when it is saved, instead of failing when it is stored. A number that does not fit a numeric field of the definition, such as `position.x`, is reported as out of range, not as a wrong type.
+- **Panics:** a panic while a node runs fails that attempt with a retryable `internal_error`. The panic value and stack go to the logs, never to the execution history.
+- **Reaper:** a job whose lease cannot be recovered is skipped for the rest of the pass and its error is logged, so the jobs behind it are still recovered.

@@ -17,14 +17,14 @@ Milestone 2 builds the execution engine on top of ADR-002 (PostgreSQL is the que
 - The worker runs inside the API process (`cmd/api`) as a separate component with its own `Run(ctx)` and shutdown, so it can move to its own process later without code changes. `WORKER_CONCURRENCY` (default 2, maximum 8, bounded by the database pool) sets the number of loops; `0` disables the worker.
 - Each loop polls every second and polls again immediately after finishing a job. LISTEN/NOTIFY is deferred: one query per second per worker is negligible at MVP scale.
 - On shutdown, jobs already running finish with a context detached from the signal, up to `SHUTDOWN_TIMEOUT`. A job cut off there is not lost: the reaper recovers it.
-- A panic in a node is recovered and logged; the process keeps running and the job is recovered when its lease expires.
+- A panic in a node is recovered and logged, and the process keeps running. *(Since Milestone 3 the engine records it as a retryable `internal_error`, like any infrastructure failure, instead of waiting for the lease to expire; the worker's own recovery remains as a last resort.)*
 
 **Leases and fencing (D2, D3)**
 
 - Claiming takes one job with `FOR UPDATE SKIP LOCKED` and sets a fixed 60-second lease (`locked_by`, `locked_until`). There is no heartbeat: every M2 node finishes well within the lease, and M3/M4 nodes are capped at 30 seconds (§5.6).
 - Every write after the claim is fenced: it only applies `WHERE locked_by = me AND attempt_count = claimed AND status = 'RUNNING'`. If the lease expired and another worker took the job, the late write changes zero rows and is discarded. This is what makes the at-least-once queue safe against a slow worker that comes back.
 - The attempt is counted when the job is claimed, so a crash consumes an attempt. Retries use the same job row with exponential backoff and equal jitter (1 s, 2 s, 4 s… up to 30 s), at most 3 attempts (§4.9).
-- The reaper runs at start-up and every 10 seconds, recovering up to 100 expired leases per pass. A job with attempts left goes back to `QUEUED` with a `lease_expired` error. One with no attempts left becomes `DEAD`, and its node and execution become `FAILED`.
+- The reaper runs at start-up and every 10 seconds, recovering up to 100 expired leases per pass. A job with attempts left goes back to `QUEUED` with a `lease_expired` error. One with no attempts left becomes `DEAD`, and its node and execution become `FAILED`. A job that cannot be recovered is skipped for the rest of the pass and reported, so it does not block the jobs behind it.
 - Locks are always taken in the same order, job first and then execution, so two transactions never wait on each other in a cycle.
 - The queue and lease indexes are partial: `(available_at) WHERE status = 'QUEUED'` and `(locked_until) WHERE status = 'RUNNING'`. They stay small however many finished jobs accumulate.
 
