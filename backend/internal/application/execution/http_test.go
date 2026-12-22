@@ -318,3 +318,101 @@ func TestIdempotentMethods(t *testing.T) {
 		}
 	}
 }
+
+// waitUntil espera a que cond se cumpla, como mucho un segundo.
+func waitUntil(t *testing.T, what string, cond func() bool) {
+	t.Helper()
+	deadline := time.Now().Add(time.Second)
+	for !cond() {
+		if time.Now().After(deadline) {
+			t.Fatalf("timed out waiting until %s", what)
+		}
+		time.Sleep(time.Millisecond)
+	}
+}
+
+// blockUntilCancelled simula un servidor que no responde: el request termina
+// solo cuando se corta su contexto. Guarda la causa del corte.
+func blockUntilCancelled(cause *error) func(ctx context.Context) (OutboundResponse, error) {
+	return func(ctx context.Context) (OutboundResponse, error) {
+		select {
+		case <-ctx.Done():
+			*cause = context.Cause(ctx)
+			return OutboundResponse{}, ctx.Err()
+		case <-time.After(5 * time.Second):
+			return OutboundResponse{}, errors.New("the request was never cut")
+		}
+	}
+}
+
+// Si se pide cancelar la ejecución mientras el request está en vuelo, el
+// request se corta y el nodo queda cancelado (no fallado) con el request que
+// se llegó a mandar: con un POST, es lo que dice si pudo aplicarse.
+func TestRunHTTPIsCutWhenTheExecutionIsCancelled(t *testing.T) {
+	f := newEngineFixture(t, "post", 1)
+	f.queue.status = func(call int) (domain.Status, error) {
+		if call < 3 {
+			return domain.StatusRunning, nil
+		}
+		return domain.StatusCancelRequested, nil
+	}
+	var cause error
+	f.http.do = blockUntilCancelled(&cause)
+	if err := f.process(t); err != nil {
+		t.Fatalf("ProcessNext: %v", err)
+	}
+
+	if !errors.Is(cause, errCancelRequested) {
+		t.Errorf("request cut by %v, want the cancellation", cause)
+	}
+	if len(f.queue.cancelled) != 1 || len(f.queue.completions)+len(f.queue.failures) != 0 {
+		t.Fatalf("cancelled %d, completions %d, failures %d; want only the cancellation",
+			len(f.queue.cancelled), len(f.queue.completions), len(f.queue.failures))
+	}
+	assertJSON(t, "input", f.queue.cancelled[0], `{"method": "POST", "url": "https://api.example.com/leads",
+		"headers": {"X-Source": "manual", "Content-Type": "application/json", "User-Agent": "`+userAgent+`", "Idempotency-Key": "ne-1"},
+		"body": {"email": "  Ana@Example.COM "}}`)
+	if reads := f.queue.statusReads(); reads != 3 {
+		t.Errorf("status read %d times, want 3 (it stops once it sees the request)", reads)
+	}
+}
+
+// Una falla al leer el estado no corta el request: el nodo sigue y termina
+// bien. Al terminar, la vigilancia se detiene.
+func TestRunHTTPKeepsRunningWhenTheStatusCannotBeRead(t *testing.T) {
+	f := newEngineFixture(t, "post", 1)
+	f.queue.status = func(int) (domain.Status, error) { return "", errBoom }
+	f.http.do = func(ctx context.Context) (OutboundResponse, error) {
+		waitUntil(t, "the status was read three times", func() bool { return f.queue.statusReads() >= 3 })
+		if ctx.Err() != nil {
+			return OutboundResponse{}, ctx.Err()
+		}
+		return jsonResponse(201, `{}`), nil
+	}
+	if err := f.process(t); err != nil {
+		t.Fatalf("ProcessNext: %v", err)
+	}
+	f.completion(t)
+
+	reads := f.queue.statusReads()
+	time.Sleep(10 * f.engine.deps.CancelPoll)
+	if after := f.queue.statusReads(); after != reads {
+		t.Errorf("status read %d more times after the node finished, want none", after-reads)
+	}
+}
+
+// Si la respuesta llega aunque ya se pidió cancelar, el nodo terminó: se
+// registra su éxito y es Complete el que no sigue con el próximo nodo.
+func TestRunHTTPResponseThatArrivesIsRecorded(t *testing.T) {
+	f := newEngineFixture(t, "post", 1)
+	f.queue.status = func(int) (domain.Status, error) { return domain.StatusCancelRequested, nil }
+	f.http.do = func(context.Context) (OutboundResponse, error) {
+		waitUntil(t, "the cancellation was seen", func() bool { return f.queue.statusReads() >= 1 })
+		return jsonResponse(201, `{"id": 7}`), nil
+	}
+	if err := f.process(t); err != nil {
+		t.Fatalf("ProcessNext: %v", err)
+	}
+	assertJSON(t, "output", f.completion(t).Output, `{"status_code": 201,
+		"headers": {"content-type": "application/json; charset=utf-8"}, "body": {"id": 7}}`)
+}

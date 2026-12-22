@@ -100,9 +100,10 @@ func (e *Engine) runHTTP(ctx context.Context, nodeExecutionID string, node workf
 	defer cancel()
 	resp, err := e.deps.HTTP.Do(reqCtx, outbound)
 	if err != nil {
-		// Si se canceló el contexto del nodo (apagado del worker o el límite
-		// del motor), el fallo no es del servidor: no se registra como error
-		// del nodo, que con un POST sería definitivo.
+		// Si se cortó el contexto del nodo (cancelación de la ejecución,
+		// apagado del worker o el límite del motor), el fallo no es del
+		// servidor: no se registra como error del nodo, que con un POST sería
+		// definitivo. El motor decide según la causa.
 		if ctx.Err() != nil {
 			return nodeResult{input: input}, fmt.Errorf("http request interrupted: %w", ctx.Err())
 		}

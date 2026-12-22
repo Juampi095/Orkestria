@@ -706,12 +706,34 @@ func TestExecutionRepositoryRequestCancel(t *testing.T) {
 		c := f.mustClaim(t, "w1", repoNow)
 		cancel(t, id, repoNow)
 		retryAt := repoNow.Add(time.Second)
-		if err := f.repo.Fail(ctx, c, execution.Failure{Error: execution.RetryableError("timeout", "t"), RetryAt: &retryAt, Now: repoNow}); err != nil {
+		failure := execution.Failure{Input: json.RawMessage(`{"url": "x"}`), Error: execution.RetryableError("timeout", "t"), RetryAt: &retryAt, Now: repoNow}
+		if err := f.repo.Fail(ctx, c, failure); err != nil {
 			t.Fatalf("fail: %v", err)
 		}
 		n := f.nodes(t, id)[0]
 		if e := f.get(t, id); e.Status != execution.StatusCancelled || n.Status != execution.NodeCancelled || n.Error == nil {
 			t.Errorf("execution %s, node %+v", e.Status, n)
+		}
+		assertSameJSON(t, "input", n.Input, `{"url": "x"}`)
+	})
+
+	t.Run("a node cut in flight is cancelled with the input it used", func(t *testing.T) {
+		id := f.start(t, repoNow)
+		c := f.mustClaim(t, "w1", repoNow)
+		cancel(t, id, repoNow)
+		if st, err := f.repo.ExecutionStatus(ctx, id); err != nil || st != execution.StatusCancelRequested {
+			t.Fatalf("ExecutionStatus = %s, %v; want CANCEL_REQUESTED", st, err)
+		}
+		if err := f.repo.CancelClaimed(ctx, c, json.RawMessage(`{"method": "POST"}`), repoNow.Add(time.Second)); err != nil {
+			t.Fatalf("cancel claimed: %v", err)
+		}
+		n := f.nodes(t, id)[0]
+		if e := f.get(t, id); e.Status != execution.StatusCancelled || n.Status != execution.NodeCancelled || n.Error != nil {
+			t.Errorf("execution %s, node %+v; want both cancelled, without an error", e.Status, n)
+		}
+		assertSameJSON(t, "input", n.Input, `{"method": "POST"}`)
+		if st := f.jobStatus(t, n.ID); st != execution.JobCompleted {
+			t.Errorf("job %s, want COMPLETED", st)
 		}
 	})
 
@@ -744,7 +766,7 @@ func TestExecutionRepositoryRequestCancel(t *testing.T) {
 		if c.Execution.Status != execution.StatusCancelRequested {
 			t.Fatalf("claim sees %s", c.Execution.Status)
 		}
-		if err := f.repo.CancelClaimed(ctx, c, repoNow); err != nil {
+		if err := f.repo.CancelClaimed(ctx, c, nil, repoNow); err != nil {
 			t.Fatalf("cancel claimed: %v", err)
 		}
 		if e := f.get(t, id); e.Status != execution.StatusCancelled {
@@ -755,7 +777,7 @@ func TestExecutionRepositoryRequestCancel(t *testing.T) {
 	t.Run("cancelling a claimed job needs a cancel request", func(t *testing.T) {
 		id := f.start(t, repoNow)
 		c := f.mustClaim(t, "w1", repoNow)
-		if err := f.repo.CancelClaimed(ctx, c, repoNow); err == nil {
+		if err := f.repo.CancelClaimed(ctx, c, nil, repoNow); err == nil {
 			t.Fatal("expected an error for a running execution without a cancel request")
 		}
 		if e, n := f.get(t, id), f.nodes(t, id)[0]; e.Status != execution.StatusRunning || n.Status != execution.NodeRunning {
@@ -894,5 +916,19 @@ func TestExecutionRepositoryList(t *testing.T) {
 				t.Errorf("got %v, want %v", got, tt.want)
 			}
 		})
+	}
+}
+
+func TestExecutionRepositoryExecutionStatus(t *testing.T) {
+	f := newExecutionFixture(t)
+	ctx := context.Background()
+	id := f.start(t, repoNow)
+	if st, err := f.repo.ExecutionStatus(ctx, id); err != nil || st != execution.StatusQueued {
+		t.Errorf("ExecutionStatus = %s, %v; want QUEUED", st, err)
+	}
+	for _, unknown := range []string{"nope", ids.NewUUID()} {
+		if _, err := f.repo.ExecutionStatus(ctx, unknown); !errors.Is(err, execution.ErrExecutionNotFound) {
+			t.Errorf("ExecutionStatus(%s) err = %v, want ErrExecutionNotFound", unknown, err)
+		}
 	}
 }

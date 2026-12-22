@@ -104,6 +104,8 @@ func newEngineFixture(t *testing.T, nodeID string, attempt int) *engineFixture {
 		WorkerID: "worker-1",
 		Now:      func() time.Time { return f.now },
 		Jitter:   func() float64 { return jitter },
+		// Corto para que los tests de cancelación en vuelo no esperen 2 s.
+		CancelPoll: 5 * time.Millisecond,
 	})
 	return f
 }
@@ -120,9 +122,9 @@ func (f *engineFixture) process(t *testing.T) error {
 // completion devuelve el único Complete registrado o falla el test.
 func (f *engineFixture) completion(t *testing.T) domain.Completion {
 	t.Helper()
-	if len(f.queue.completions) != 1 || len(f.queue.failures) != 0 || f.queue.cancelled != 0 {
+	if len(f.queue.completions) != 1 || len(f.queue.failures) != 0 || len(f.queue.cancelled) != 0 {
 		t.Fatalf("want exactly one completion, got %d completions, %d failures, %d cancels",
-			len(f.queue.completions), len(f.queue.failures), f.queue.cancelled)
+			len(f.queue.completions), len(f.queue.failures), len(f.queue.cancelled))
 	}
 	return f.queue.completions[0]
 }
@@ -130,9 +132,9 @@ func (f *engineFixture) completion(t *testing.T) domain.Completion {
 // failure devuelve el único Fail registrado o falla el test.
 func (f *engineFixture) failure(t *testing.T) domain.Failure {
 	t.Helper()
-	if len(f.queue.failures) != 1 || len(f.queue.completions) != 0 || f.queue.cancelled != 0 {
+	if len(f.queue.failures) != 1 || len(f.queue.completions) != 0 || len(f.queue.cancelled) != 0 {
 		t.Fatalf("want exactly one failure, got %d completions, %d failures, %d cancels",
-			len(f.queue.completions), len(f.queue.failures), f.queue.cancelled)
+			len(f.queue.completions), len(f.queue.failures), len(f.queue.cancelled))
 	}
 	return f.queue.failures[0]
 }
@@ -310,12 +312,15 @@ func TestProcessNextCancelRequested(t *testing.T) {
 	if err := f.process(t); err != nil {
 		t.Fatalf("ProcessNext: %v", err)
 	}
-	if f.queue.cancelled != 1 || len(f.queue.completions)+len(f.queue.failures) != 0 {
+	if len(f.queue.cancelled) != 1 || len(f.queue.completions)+len(f.queue.failures) != 0 {
 		t.Errorf("cancelled %d, completions %d, failures %d; want only the cancellation",
-			f.queue.cancelled, len(f.queue.completions), len(f.queue.failures))
+			len(f.queue.cancelled), len(f.queue.completions), len(f.queue.failures))
 	}
 	if f.versions.calls != 0 {
 		t.Error("the engine read the version of a cancelled execution")
+	}
+	if f.queue.cancelled[0] != nil {
+		t.Errorf("input = %s, want none: the node never ran", f.queue.cancelled[0])
 	}
 }
 

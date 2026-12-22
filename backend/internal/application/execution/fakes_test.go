@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"sync"
 	"testing"
 	"time"
 
@@ -190,12 +191,35 @@ type fakeQueue struct {
 	completeErr error // solo Complete
 	completions []domain.Completion
 	failures    []domain.Failure
-	cancelled   int
+	cancelled   []json.RawMessage // el input de cada CancelClaimed
 	reaped      struct {
 		now         time.Time
 		maxAttempts int
 		limit       int
 	}
+
+	// ExecutionStatus lo llama el vigilante de cancelación desde otra
+	// goroutine: status decide la respuesta según el número de llamada
+	// (desde 1); nil responde RUNNING.
+	mu          sync.Mutex
+	status      func(call int) (domain.Status, error)
+	statusCalls int
+}
+
+func (q *fakeQueue) ExecutionStatus(context.Context, string) (domain.Status, error) {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	q.statusCalls++
+	if q.status == nil {
+		return domain.StatusRunning, nil
+	}
+	return q.status(q.statusCalls)
+}
+
+func (q *fakeQueue) statusReads() int {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	return q.statusCalls
 }
 
 func (q *fakeQueue) RecoverExpiredLeases(_ context.Context, now time.Time, maxAttempts, limit int) (int, error) {
@@ -229,11 +253,11 @@ func (q *fakeQueue) Fail(_ context.Context, _ domain.Claim, f domain.Failure) er
 	return nil
 }
 
-func (q *fakeQueue) CancelClaimed(context.Context, domain.Claim, time.Time) error {
+func (q *fakeQueue) CancelClaimed(_ context.Context, _ domain.Claim, input json.RawMessage, _ time.Time) error {
 	if q.writeErr != nil {
 		return q.writeErr
 	}
-	q.cancelled++
+	q.cancelled = append(q.cancelled, input)
 	return nil
 }
 

@@ -14,8 +14,10 @@ import (
 	"reflect"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/Juampi095/Orkestria/backend/internal/adapters/egress"
+	appexec "github.com/Juampi095/Orkestria/backend/internal/application/execution"
 )
 
 // httpWorkflow es trigger.manual -> action.http con el payload como body.
@@ -183,5 +185,71 @@ func TestHTTPActionBlocksPrivateDestinations(t *testing.T) {
 	if err := json.Unmarshal(e.node(id, "send").Error, &nodeErr); err != nil ||
 		nodeErr.Kind != "permanent" || nodeErr.Code != "http_destination_blocked" {
 		t.Errorf("error = %+v, want permanent http_destination_blocked", nodeErr)
+	}
+}
+
+// Cancelar la ejecución por el API corta el request en vuelo, con el wiring de
+// producción (el worker revisa cada 2 s): el servidor ve que el cliente se fue
+// y el nodo queda cancelado, no fallado, con el request que se mandó.
+func TestHTTPActionIsCutWhenTheExecutionIsCancelled(t *testing.T) {
+	arrived := make(chan struct{}, 1)
+	cut := make(chan struct{}, 1)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// net/http recién nota que el cliente cortó la conexión (y cancela
+		// r.Context) cuando el body se leyó entero.
+		_, _ = io.Copy(io.Discard, r.Body)
+		notify(arrived)
+		select {
+		case <-r.Context().Done():
+			notify(cut)
+		case <-time.After(20 * time.Second):
+			w.WriteHeader(http.StatusOK)
+		}
+	}))
+	t.Cleanup(srv.Close)
+	e := newWorkerEnvWith(t, httpWorkflow("POST", srv.URL+"/leads"))
+	id := e.start("ana@example.com")
+	e.runWorker(1)
+	waitSignal(t, arrived, "the request to reach the server")
+
+	e.do(http.MethodPost, "/api/v1/executions/"+id+"/cancel", e.editorA.token, e.workspaceA, "").expect(http.StatusOK)
+	cancelledAt := time.Now()
+	waitSignal(t, cut, "the request to be cut")
+	if took := time.Since(cancelledAt); took > appexec.CancelPollInterval+time.Second {
+		t.Errorf("the request was cut %s after the cancellation, want within one poll interval", took)
+	}
+	if succeeded := e.waitFinished(); succeeded != 0 {
+		t.Fatalf("%d executions succeeded, want the execution cancelled", succeeded)
+	}
+
+	var x struct{ Status string }
+	e.do(http.MethodGet, "/api/v1/executions/"+id, e.editorA.token, e.workspaceA, "").expect(http.StatusOK).decode(&x)
+	send := e.node(id, "send")
+	if x.Status != "CANCELLED" || send.Status != "CANCELLED" || send.AttemptCount != 1 {
+		t.Errorf("execution %s, node %s after %d attempts; want both CANCELLED after 1", x.Status, send.Status, send.AttemptCount)
+	}
+	if string(send.Error) != "null" && len(send.Error) != 0 {
+		t.Errorf("error = %s, want none: a cancellation is not a failure", send.Error)
+	}
+	var input struct{ Method string }
+	if err := json.Unmarshal(send.Input, &input); err != nil || input.Method != "POST" {
+		t.Errorf("input = %s, want the request that was sent", send.Input)
+	}
+}
+
+// notify avisa sin bloquear: un request de más no debe colgar al servidor.
+func notify(ch chan<- struct{}) {
+	select {
+	case ch <- struct{}{}:
+	default:
+	}
+}
+
+func waitSignal(t *testing.T, ch <-chan struct{}, what string) {
+	t.Helper()
+	select {
+	case <-ch:
+	case <-time.After(15 * time.Second):
+		t.Fatalf("timed out waiting for %s", what)
 	}
 }

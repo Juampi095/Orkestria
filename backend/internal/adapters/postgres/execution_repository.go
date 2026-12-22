@@ -316,7 +316,7 @@ func failLocked(ctx context.Context, tx pgx.Tx, j lockedJob, f execution.Failure
 	input := orEmpty(f.Input)
 
 	if j.executionStatus == execution.StatusCancelRequested {
-		return cancelLocked(ctx, tx, j, errData, f.Now)
+		return cancelLocked(ctx, tx, j, f.Input, errData, f.Now)
 	}
 	if j.executionStatus != execution.StatusRunning {
 		return fmt.Errorf("fail node: execution is %s, want RUNNING", j.executionStatus)
@@ -351,8 +351,10 @@ func failLocked(ctx context.Context, tx pgx.Tx, j lockedJob, f execution.Failure
 }
 
 // CancelClaimed cierra un job tomado cuya ejecución tiene una cancelación
-// pendiente: el worker la detecta al tomarlo y no ejecuta el nodo.
-func (r *ExecutionRepository) CancelClaimed(ctx context.Context, c execution.Claim, now time.Time) error {
+// pendiente: el worker la detecta al tomarlo y no ejecuta el nodo, o la
+// detecta mientras el nodo corre y lo corta. input es lo que el nodo llegó a
+// usar; nil conserva el que ya tenía.
+func (r *ExecutionRepository) CancelClaimed(ctx context.Context, c execution.Claim, input json.RawMessage, now time.Time) error {
 	err := pgx.BeginFunc(ctx, r.pool, func(tx pgx.Tx) error {
 		j, err := lockOwnedJob(ctx, tx, c)
 		if err != nil {
@@ -361,7 +363,7 @@ func (r *ExecutionRepository) CancelClaimed(ctx context.Context, c execution.Cla
 		if j.executionStatus != execution.StatusCancelRequested {
 			return fmt.Errorf("cancel node: execution is %s, want CANCEL_REQUESTED", j.executionStatus)
 		}
-		return cancelLocked(ctx, tx, j, nil, now)
+		return cancelLocked(ctx, tx, j, input, nil, now)
 	})
 	if errors.Is(err, execution.ErrLeaseLost) {
 		return err
@@ -373,8 +375,9 @@ func (r *ExecutionRepository) CancelClaimed(ctx context.Context, c execution.Cla
 }
 
 // cancelLocked cancela el nodo del job (que deja de procesarse sin ser un
-// fallo, por eso COMPLETED y no DEAD, decisión D4) y la ejecución.
-func cancelLocked(ctx context.Context, tx pgx.Tx, j lockedJob, errData []byte, now time.Time) error {
+// fallo, por eso COMPLETED y no DEAD, decisión D4) y la ejecución. input y
+// errData nil conservan lo que ya tenía el nodo.
+func cancelLocked(ctx context.Context, tx pgx.Tx, j lockedJob, input json.RawMessage, errData []byte, now time.Time) error {
 	if err := setJob(ctx, tx, j.jobID, execution.JobCompleted, nil, nil, now); err != nil {
 		return err
 	}
@@ -383,8 +386,10 @@ func cancelLocked(ctx context.Context, tx pgx.Tx, j lockedJob, errData []byte, n
 		nodeErr = json.RawMessage(errData)
 	}
 	if _, err := tx.Exec(ctx, `
-		UPDATE node_executions SET status = $2, error_data = COALESCE($3, error_data), finished_at = $4 WHERE id = $1`,
-		j.nodeExecutionID, execution.NodeCancelled, nodeErr, now); err != nil {
+		UPDATE node_executions
+		SET status = $2, input_data = COALESCE($3, input_data), error_data = COALESCE($4, error_data), finished_at = $5
+		WHERE id = $1`,
+		j.nodeExecutionID, execution.NodeCancelled, input, nodeErr, now); err != nil {
 		return fmt.Errorf("cancel node execution: %w", err)
 	}
 	if err := insertEvent(ctx, tx, j.executionID, j.nodeExecutionID, execution.EventNodeCancelled,
@@ -493,7 +498,7 @@ func (r *ExecutionRepository) RequestCancel(ctx context.Context, workspaceID, ex
 		case j.executionStatus == execution.StatusCancelRequested:
 			// Ya pedida: idempotente.
 		case hasJob && jobStatus == execution.JobQueued:
-			if err := cancelLocked(ctx, tx, j, nil, now); err != nil {
+			if err := cancelLocked(ctx, tx, j, nil, nil, now); err != nil {
 				return err
 			}
 		default:
@@ -596,6 +601,22 @@ const executionColumns = `id, workspace_id, workflow_id, workflow_version_id, we
 // mismo scanExecution.
 const executionSummaryColumns = `id, workspace_id, workflow_id, workflow_version_id, webhook_endpoint_id, trigger_type, status,
 	NULL::jsonb, NULL::jsonb, idempotency_key, created_at, started_at, finished_at, cancel_requested_at`
+
+// ExecutionStatus lee el estado de una ejecución, sin bloquearla ni filtrar
+// por workspace: la usa el motor, que ya tiene tomado un job de esa ejecución.
+// Es una lectura por clave primaria; cada nodo con I/O la repite cada pocos
+// segundos mientras corre.
+func (r *ExecutionRepository) ExecutionStatus(ctx context.Context, executionID string) (execution.Status, error) {
+	var st execution.Status
+	err := r.pool.QueryRow(ctx, `SELECT status FROM workflow_executions WHERE id = $1`, executionID).Scan(&st)
+	if isNotFound(err) {
+		return "", execution.ErrExecutionNotFound
+	}
+	if err != nil {
+		return "", fmt.Errorf("read execution status: %w", err)
+	}
+	return st, nil
+}
 
 // Get devuelve una ejecución del workspace o execution.ErrExecutionNotFound.
 func (r *ExecutionRepository) Get(ctx context.Context, workspaceID, executionID string) (execution.Execution, error) {

@@ -37,9 +37,9 @@ Milestone 2 builds the execution engine on top of ADR-002 (PostgreSQL is the que
 **Cancellation (D4)**
 
 - If no worker holds the execution's current job (a new execution, or a node waiting for a retry), cancellation is immediate: the node becomes `CANCELLED`, its job `COMPLETED` and the execution `CANCELLED`. A `RUNNING` execution passes through `CANCEL_REQUESTED` in the same transaction, so §5.1's transitions still hold.
-- If a worker holds the job, the execution goes to `CANCEL_REQUESTED`. The worker finishes the node it is running, records it as `CANCELLED` and does not enqueue the next one. Its job ends `COMPLETED`: there is no new job state.
+- If a worker holds the job, the execution goes to `CANCEL_REQUESTED` and the worker does not enqueue the next node; the execution ends `CANCELLED`. A node that finishes anyway keeps its result (`SUCCEEDED`); one that fails is recorded as `CANCELLED`, without a retry. Its job ends `COMPLETED`: there is no new job state.
 - Requesting cancellation again is idempotent. Cancelling an execution that already finished is `409 execution_finished`.
-- Interrupting a node while it runs (context cancellation, §5.1) is deferred to Milestone 3, when `action.http` gives a node something worth interrupting.
+- Nodes that wait on an outside service (`action.http`; `ai.*` from Milestone 4) are interrupted while they run (context cancellation, §5.1; added in Milestone 3). While such a node runs, the worker reads the execution's status every 2 seconds; on `CANCEL_REQUESTED` it cancels the node's context, which aborts the request. The node is recorded as `CANCELLED` with no error and with the request it sent as its input: for a `POST` that the server may already have applied, that is what tells the user. A failed status read does not interrupt the node; it is tried again on the next tick. Pure nodes finish in milliseconds and are not watched.
 - The 10-minute limit is checked when a job is claimed, from the execution's `started_at`; an execution over the limit fails with `execution_timeout`.
 
 **Retention and ownership (D5)**

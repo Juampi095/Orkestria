@@ -25,7 +25,15 @@ const (
 	// LeaseDuration queda para registrar el resultado antes de que otro
 	// worker pueda retomar el job.
 	MaxNodeDuration = 30 * time.Second
+	// CancelPollInterval es cada cuánto un nodo con I/O revisa si se pidió
+	// cancelar su ejecución (decisión D3 de M3). Es lo que tarda, como mucho,
+	// en cortarse un request en curso.
+	CancelPollInterval = 2 * time.Second
 )
+
+// errCancelRequested es la causa con la que se corta el contexto de un nodo
+// cuando se pide cancelar su ejecución mientras corre.
+var errCancelRequested = errors.New("execution cancellation requested")
 
 // Códigos de error que produce el motor; quedan en el historial del nodo.
 const (
@@ -44,7 +52,12 @@ type JobQueue interface {
 	Claim(ctx context.Context, workerID string, now, leaseUntil time.Time) (*domain.Claim, error)
 	Complete(ctx context.Context, c domain.Claim, done domain.Completion) error
 	Fail(ctx context.Context, c domain.Claim, f domain.Failure) error
-	CancelClaimed(ctx context.Context, c domain.Claim, now time.Time) error
+	// CancelClaimed cierra como cancelado el nodo de un job tomado cuya
+	// ejecución tiene una cancelación pendiente. input nil conserva el que ya
+	// tenía el nodo.
+	CancelClaimed(ctx context.Context, c domain.Claim, input json.RawMessage, now time.Time) error
+	// ExecutionStatus lee el estado actual de una ejecución, sin bloquearla.
+	ExecutionStatus(ctx context.Context, executionID string) (domain.Status, error)
 	SucceededOutputs(ctx context.Context, executionID string) (map[string]json.RawMessage, error)
 	// RecoverExpiredLeases devuelve a la cola, o falla, hasta limit jobs cuyo
 	// lease venció; devuelve cuántos recuperó.
@@ -53,14 +66,16 @@ type JobQueue interface {
 
 // EngineDependencies agrupa lo que necesita el motor. WorkerID identifica al
 // worker en los leases; Now y Jitter se inyectan para tests deterministas
-// (Jitter devuelve un valor en [0, 1)).
+// (Jitter devuelve un valor en [0, 1)). CancelPoll en cero vale
+// CancelPollInterval; los tests lo achican para no esperar.
 type EngineDependencies struct {
-	Queue    JobQueue
-	Versions VersionReader
-	HTTP     HTTPClient
-	WorkerID string
-	Now      func() time.Time
-	Jitter   func() float64
+	Queue      JobQueue
+	Versions   VersionReader
+	HTTP       HTTPClient
+	WorkerID   string
+	Now        func() time.Time
+	Jitter     func() float64
+	CancelPoll time.Duration
 }
 
 // Engine procesa los nodos de la cola, de a un job por llamada (spec §5.4).
@@ -71,6 +86,9 @@ type Engine struct {
 }
 
 func NewEngine(deps EngineDependencies) *Engine {
+	if deps.CancelPoll <= 0 {
+		deps.CancelPoll = CancelPollInterval
+	}
 	return &Engine{deps: deps}
 }
 
@@ -109,10 +127,7 @@ func (e *Engine) processRecovering(ctx context.Context, c domain.Claim, claimedA
 func (e *Engine) process(ctx context.Context, c domain.Claim, claimedAt time.Time) error {
 	if c.Execution.Status == domain.StatusCancelRequested {
 		// La cancelación se pidió mientras el nodo esperaba: no se ejecuta.
-		if err := e.deps.Queue.CancelClaimed(ctx, c, e.deps.Now()); err != nil {
-			return fmt.Errorf("cancel node %s: %w", c.NodeID, err)
-		}
-		return nil
+		return e.cancel(ctx, c, nil)
 	}
 	if started := c.Execution.StartedAt; started != nil && claimedAt.Sub(*started) >= MaxRuntime {
 		return e.fail(ctx, c, nil, domain.PermanentError(CodeExecutionTimeout,
@@ -135,11 +150,23 @@ func (e *Engine) process(ctx context.Context, c domain.Claim, claimedAt time.Tim
 			// dejar el job trabado hasta que venza el lease.
 			return e.failInternal(ctx, c, fmt.Errorf("complete node %s: %w", c.NodeID, err))
 		}
+	case errors.Is(err, errCancelRequested):
+		// Se cortó en vuelo: no es un fallo del nodo ni del motor.
+		return e.cancel(ctx, c, s.input)
 	case errors.As(err, &nodeErr):
 		return e.fail(ctx, c, s.input, nodeErr, s.maxAttempts)
 	default:
 		return e.failInternal(ctx, c, fmt.Errorf("process node %s: %w", c.NodeID, err))
 	}
+}
+
+// cancel cierra el nodo como cancelado. input es lo que el nodo llegó a usar
+// (en un action.http, el request que se mandó), o nil si no empezó.
+func (e *Engine) cancel(ctx context.Context, c domain.Claim, input json.RawMessage) error {
+	if err := e.deps.Queue.CancelClaimed(ctx, c, input, e.deps.Now()); err != nil {
+		return fmt.Errorf("cancel node %s: %w", c.NodeID, err)
+	}
+	return nil
 }
 
 // failInternal registra una falla de infraestructura, no del nodo: se
@@ -210,11 +237,20 @@ func (e *Engine) run(ctx context.Context, c domain.Claim) (step, error) {
 
 	nodeCtx, cancel := context.WithTimeout(ctx, MaxNodeDuration)
 	defer cancel()
+	if doesIO(node.Type) {
+		var stop func()
+		nodeCtx, stop = e.watchCancellation(nodeCtx, x.ID)
+		defer stop()
+	}
 	r, runErr := e.runNode(nodeCtx, c, node)
 	if s.input, err = encode(r.input); err != nil {
 		return s, err
 	}
 	if runErr != nil {
+		if errors.Is(context.Cause(nodeCtx), errCancelRequested) {
+			// Lo que haya devuelto el runner es consecuencia del corte.
+			return s, fmt.Errorf("node %s interrupted: %w", c.NodeID, errCancelRequested)
+		}
 		return s, runErr
 	}
 	if s.output, err = encode(r.output); err != nil {
@@ -224,6 +260,48 @@ func (e *Engine) run(ctx context.Context, c domain.Claim) (step, error) {
 		s.next = &domain.NextNode{NodeID: next.ID, NodeType: string(next.Type)}
 	}
 	return s, nil
+}
+
+// doesIO dice si el nodo espera a un servicio externo y vale la pena poder
+// cortarlo en vuelo. Los nodos puros terminan en milisegundos: se cancelan al
+// cerrarse, como en M2. ai.* se suma en M4.
+func doesIO(t workflow.NodeType) bool {
+	return t == workflow.NodeActionHTTP
+}
+
+// watchCancellation devuelve un contexto hijo de ctx que se corta con la causa
+// errCancelRequested si alguien pide cancelar la ejecución mientras el nodo
+// corre (spec §5.1). Revisa el estado cada CancelPoll. stop termina la
+// vigilancia y espera a la goroutine, para que no sobreviva al nodo.
+//
+// Si una lectura del estado falla, el nodo sigue: se vuelve a mirar en el
+// próximo intervalo y, en el peor caso, la cancelación se aplica al cerrar el
+// nodo (Complete y Fail la respetan). Cortar el nodo por una falla de la base
+// convertiría un problema pasajero en un request a medias.
+func (e *Engine) watchCancellation(ctx context.Context, executionID string) (watched context.Context, stop func()) {
+	watched, cancel := context.WithCancelCause(ctx)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		ticker := time.NewTicker(e.deps.CancelPoll)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-watched.Done():
+				return
+			case <-ticker.C:
+				st, err := e.deps.Queue.ExecutionStatus(watched, executionID)
+				if err == nil && st == domain.StatusCancelRequested {
+					cancel(errCancelRequested)
+					return
+				}
+			}
+		}
+	}()
+	return watched, func() {
+		cancel(nil)
+		<-done
+	}
 }
 
 // nodeResult es lo que devuelve un runner: las entradas resueltas que vale la
