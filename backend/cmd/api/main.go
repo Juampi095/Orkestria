@@ -113,7 +113,7 @@ func run(ctx context.Context, logger *slog.Logger, level *slog.LevelVar) error {
 				slog.Any("http_egress_allowed_cidrs", allowed))
 		}
 		httpClient := egress.NewDoer(egress.NewClient(egress.NewPolicy(cfg.HTTPEgressAllowedCIDRs)))
-		processors, reaper := newEngines(cfg.WorkerConcurrency, pool, httpClient)
+		processors, reaper := newEngines(cfg.WorkerConcurrency, pool, httpClient, logger)
 		wg.Go(func() {
 			worker.Run(ctx, logger, processors, reaper, worker.Config{
 				PollInterval:    workerPollInterval,
@@ -136,7 +136,7 @@ func run(ctx context.Context, logger *slog.Logger, level *slog.LevelVar) error {
 
 // newEngines arma un motor por worker, cada uno con su WorkerID, y uno más
 // para el reaper. Comparten los repositorios: no guardan estado propio.
-func newEngines(concurrency int, pool *pgxpool.Pool, http appexec.HTTPClient) ([]worker.Processor, worker.Reaper) {
+func newEngines(concurrency int, pool *pgxpool.Pool, http appexec.HTTPClient, logger *slog.Logger) ([]worker.Processor, worker.Reaper) {
 	queue := postgres.NewExecutionRepository(pool)
 	versions := postgres.NewWorkflowRepository(pool)
 	prefix := workerIDPrefix()
@@ -148,6 +148,7 @@ func newEngines(concurrency int, pool *pgxpool.Pool, http appexec.HTTPClient) ([
 			WorkerID: prefix + "-" + suffix,
 			Now:      authoring.SystemNow,
 			Jitter:   rand.Float64,
+			Logger:   logger,
 		})
 	}
 	processors := make([]worker.Processor, concurrency)

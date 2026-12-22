@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"mime"
 	"strings"
 	"unicode/utf8"
@@ -86,12 +87,12 @@ const maxBodyExcerpt = 256
 
 // runHTTP ejecuta un action.http. La entrada guardada es el request tal como
 // se mandó, también cuando falla: es lo primero que hace falta para depurarlo.
-func (e *Engine) runHTTP(ctx context.Context, nodeExecutionID string, node workflow.Node, out workflow.Outputs) (nodeResult, error) {
+func (e *Engine) runHTTP(ctx context.Context, c domain.Claim, node workflow.Node, out workflow.Outputs) (nodeResult, error) {
 	req, err := workflow.EvaluateHTTPRequest(node.Config, out)
 	if err != nil {
 		return nodeResult{}, evaluationFailure(err)
 	}
-	outbound, input, err := buildOutbound(req, nodeExecutionID)
+	outbound, input, err := buildOutbound(req, c.NodeExecutionID)
 	if err != nil {
 		return nodeResult{input: input}, err
 	}
@@ -107,7 +108,18 @@ func (e *Engine) runHTTP(ctx context.Context, nodeExecutionID string, node workf
 		if ctx.Err() != nil {
 			return nodeResult{input: input}, fmt.Errorf("http request interrupted: %w", ctx.Err())
 		}
-		return nodeResult{input: input}, transportFailure(req.Method, err)
+		nodeErr := transportFailure(req.Method, err)
+		// El historial lleva un mensaje genérico; la causa (la IP resuelta y
+		// el motivo del bloqueo, el error de DNS o de TLS) va al log, que es
+		// del operador.
+		e.deps.Logger.WarnContext(ctx, "action.http request failed",
+			slog.String("execution_id", c.Execution.ID),
+			slog.String("node_id", c.NodeID),
+			slog.String("node_execution_id", c.NodeExecutionID),
+			slog.Int("attempt", c.Attempt),
+			slog.String("error_code", nodeErr.Code),
+			slog.Any("error", err))
+		return nodeResult{input: input}, nodeErr
 	}
 	output, nodeErr := responseOutput(req.Method, resp)
 	if nodeErr != nil {

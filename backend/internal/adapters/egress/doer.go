@@ -10,6 +10,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/url"
 
 	appexec "github.com/Juampi095/Orkestria/backend/internal/application/execution"
 )
@@ -59,8 +60,13 @@ func (d *Doer) Do(ctx context.Context, req appexec.OutboundRequest) (appexec.Out
 }
 
 // translate envuelve el error de net/http con el del puerto que corresponde,
-// sin perder el original (que va a los logs, no al historial).
+// sin perder la causa: el motor la loguea (nunca va al historial). Del
+// *url.Error queda solo la causa: repite la URL entera, que ya está en la
+// versión del workflow y no hace falta en cada log.
 func translate(err error) error {
+	if urlErr, ok := errors.AsType[*url.Error](err); ok {
+		err = urlErr.Err
+	}
 	var (
 		dnsErr  *net.DNSError
 		certErr *tls.CertificateVerificationError

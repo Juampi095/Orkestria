@@ -182,12 +182,14 @@ func (f *fakeExecutions) Events(context.Context, string, string) ([]domain.Event
 
 // fakeQueue entrega un único claim y registra cómo lo cierra el motor.
 type fakeQueue struct {
-	claim       *domain.Claim
-	claimErr    error
-	leaseUntil  time.Time
-	outputs     map[string]json.RawMessage
-	outputsErr  error
-	writeErr    error // lo devuelven Complete, Fail y CancelClaimed
+	claim      *domain.Claim
+	claimErr   error
+	leaseUntil time.Time
+	outputs    map[string]json.RawMessage
+	outputsErr error
+	writeErr   error // lo devuelven Complete, Fail y CancelClaimed
+	// Como Postgres, las escrituras con el contexto cancelado fallan sin
+	// registrar nada (ver write).
 	completeErr error // solo Complete
 	completions []domain.Completion
 	failures    []domain.Failure
@@ -234,9 +236,18 @@ func (q *fakeQueue) Claim(_ context.Context, _ string, _, leaseUntil time.Time) 
 	return c, q.claimErr
 }
 
-func (q *fakeQueue) Complete(_ context.Context, _ domain.Claim, done domain.Completion) error {
-	if q.writeErr != nil {
-		return q.writeErr
+// write es lo que comparten las escrituras: un contexto cancelado o writeErr
+// hacen fallar la escritura.
+func (q *fakeQueue) write(ctx context.Context) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	return q.writeErr
+}
+
+func (q *fakeQueue) Complete(ctx context.Context, _ domain.Claim, done domain.Completion) error {
+	if err := q.write(ctx); err != nil {
+		return err
 	}
 	if q.completeErr != nil {
 		return q.completeErr
@@ -245,17 +256,17 @@ func (q *fakeQueue) Complete(_ context.Context, _ domain.Claim, done domain.Comp
 	return nil
 }
 
-func (q *fakeQueue) Fail(_ context.Context, _ domain.Claim, f domain.Failure) error {
-	if q.writeErr != nil {
-		return q.writeErr
+func (q *fakeQueue) Fail(ctx context.Context, _ domain.Claim, f domain.Failure) error {
+	if err := q.write(ctx); err != nil {
+		return err
 	}
 	q.failures = append(q.failures, f)
 	return nil
 }
 
-func (q *fakeQueue) CancelClaimed(_ context.Context, _ domain.Claim, input json.RawMessage, _ time.Time) error {
-	if q.writeErr != nil {
-		return q.writeErr
+func (q *fakeQueue) CancelClaimed(ctx context.Context, _ domain.Claim, input json.RawMessage, _ time.Time) error {
+	if err := q.write(ctx); err != nil {
+		return err
 	}
 	q.cancelled = append(q.cancelled, input)
 	return nil

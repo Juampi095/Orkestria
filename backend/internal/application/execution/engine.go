@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"runtime/debug"
 	"time"
 
@@ -67,7 +68,9 @@ type JobQueue interface {
 // EngineDependencies agrupa lo que necesita el motor. WorkerID identifica al
 // worker en los leases; Now y Jitter se inyectan para tests deterministas
 // (Jitter devuelve un valor en [0, 1)). CancelPoll en cero vale
-// CancelPollInterval; los tests lo achican para no esperar.
+// CancelPollInterval; los tests lo achican para no esperar. Logger recibe lo
+// que sirve para diagnosticar pero no va al historial (por ejemplo la causa de
+// red de un action.http); nil lo descarta.
 type EngineDependencies struct {
 	Queue      JobQueue
 	Versions   VersionReader
@@ -76,6 +79,7 @@ type EngineDependencies struct {
 	Now        func() time.Time
 	Jitter     func() float64
 	CancelPoll time.Duration
+	Logger     *slog.Logger
 }
 
 // Engine procesa los nodos de la cola, de a un job por llamada (spec §5.4).
@@ -88,6 +92,9 @@ type Engine struct {
 func NewEngine(deps EngineDependencies) *Engine {
 	if deps.CancelPoll <= 0 {
 		deps.CancelPoll = CancelPollInterval
+	}
+	if deps.Logger == nil {
+		deps.Logger = slog.New(slog.DiscardHandler)
 	}
 	return &Engine{deps: deps}
 }
@@ -354,7 +361,7 @@ func (e *Engine) runNode(ctx context.Context, c domain.Claim, node workflow.Node
 		if err != nil {
 			return nodeResult{}, err
 		}
-		return e.runHTTP(ctx, c.NodeExecutionID, node, out)
+		return e.runHTTP(ctx, c, node, out)
 	default:
 		// ai.* llega en M4. Mientras tanto, una versión publicada que lo use
 		// falla en ese nodo, sin reintentos.

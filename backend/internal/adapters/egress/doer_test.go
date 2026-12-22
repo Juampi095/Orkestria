@@ -141,11 +141,25 @@ func TestDoerTranslatesErrors(t *testing.T) {
 				ctx, cancel = tt.ctx()
 			}
 			defer cancel()
-			_, err := tt.doer.Do(ctx, appexec.OutboundRequest{Method: "GET", URL: tt.url})
+			_, err := tt.doer.Do(ctx, appexec.OutboundRequest{Method: "GET", URL: tt.url + "/path-marker?q=query-marker"})
 			if !errors.Is(err, tt.want) {
 				t.Errorf("err = %v, want %v", err, tt.want)
 			}
+			// La causa queda para el log; la URL no se repite.
+			if msg := err.Error(); strings.Contains(msg, "path-marker") || strings.Contains(msg, "query-marker") {
+				t.Errorf("err = %q, want it without the URL", msg)
+			}
 		})
+	}
+}
+
+// El log del motor necesita el motivo del bloqueo y la dirección resuelta.
+func TestDoerKeepsTheBlockedAddressAndReason(t *testing.T) {
+	srvURL, port, _ := newLocalServer(t, okHandler)
+	_, err := NewDoer(NewClient(policyFor(port))).Do(context.Background(), appexec.OutboundRequest{Method: "GET", URL: srvURL})
+	var blocked *BlockedError
+	if !errors.As(err, &blocked) || blocked.Reason != "loopback" || !strings.HasPrefix(blocked.Address, "127.0.0.1:") {
+		t.Errorf("err = %v, want a *BlockedError for the loopback address", err)
 	}
 }
 

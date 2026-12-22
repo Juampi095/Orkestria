@@ -8,7 +8,6 @@ package main
 import (
 	"context"
 	"encoding/json"
-	"io"
 	"log/slog"
 	"net/http"
 	"testing"
@@ -65,10 +64,11 @@ func testHTTPClient() *egress.Doer {
 // runWorker arranca el runtime con concurrency workers y lo apaga al final del test.
 func (e *workerEnv) runWorker(concurrency int) {
 	ctx, cancel := context.WithCancel(context.Background())
-	processors, reaper := newEngines(concurrency, e.pool, e.http)
+	logger := slog.New(slog.DiscardHandler)
+	processors, reaper := newEngines(concurrency, e.pool, e.http, logger)
 	done := make(chan struct{})
 	go func() {
-		worker.Run(ctx, slog.New(slog.NewTextHandler(io.Discard, nil)), processors, reaper, worker.Config{
+		worker.Run(ctx, logger, processors, reaper, worker.Config{
 			PollInterval: 10 * time.Millisecond, ReapInterval: 50 * time.Millisecond, ShutdownTimeout: 5 * time.Second,
 		})
 		close(done)

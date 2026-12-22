@@ -1,10 +1,12 @@
 package execution
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"reflect"
 	"strings"
 	"testing"
@@ -234,9 +236,12 @@ func TestRunHTTPClassifiesTransportErrors(t *testing.T) {
 	}
 }
 
-// Si el worker se apaga a mitad del request, no es un fallo del servidor: un
-// POST no debe quedar fallado para siempre por eso.
-func TestRunHTTPInterruptedIsAnInternalError(t *testing.T) {
+// Si el apagado del worker corta el request (pasado SHUTDOWN_TIMEOUT), no es
+// un fallo del servidor: un POST no debe quedar fallado para siempre por eso.
+// Con el contexto del worker cancelado tampoco se puede escribir el resultado:
+// el job queda tomado y el reaper lo recupera como lease_expired, un intento
+// más (ADR-014).
+func TestRunHTTPCutByShutdownIsLeftToTheReaper(t *testing.T) {
 	f := newEngineFixture(t, "post", 1)
 	ctx, cancel := context.WithCancel(context.Background())
 	f.http.do = func(reqCtx context.Context) (OutboundResponse, error) {
@@ -247,9 +252,8 @@ func TestRunHTTPInterruptedIsAnInternalError(t *testing.T) {
 	if !processed || err == nil || !errors.Is(err, context.Canceled) {
 		t.Fatalf("ProcessNext = %v, %v; want processed with the cancellation", processed, err)
 	}
-	got := f.failure(t)
-	if got.Error.Code != CodeInternalError || got.RetryAt == nil {
-		t.Errorf("failure = %+v, want a retryable %s", got.Error, CodeInternalError)
+	if n := len(f.queue.failures) + len(f.queue.completions) + len(f.queue.cancelled); n != 0 {
+		t.Errorf("recorded %d results, want none: the node did not fail", n)
 	}
 }
 
@@ -415,4 +419,61 @@ func TestRunHTTPResponseThatArrivesIsRecorded(t *testing.T) {
 	}
 	assertJSON(t, "output", f.completion(t).Output, `{"status_code": 201,
 		"headers": {"content-type": "application/json; charset=utf-8"}, "body": {"id": 7}}`)
+}
+
+// La causa de un fallo de red va al log del operador, con los ids para
+// encontrarlo; el historial lleva solo el mensaje genérico.
+func TestRunHTTPLogsTheTransportCause(t *testing.T) {
+	f := newEngineFixture(t, "fetch", 1)
+	var logs bytes.Buffer
+	f.engine.deps.Logger = slog.New(slog.NewJSONHandler(&logs, nil))
+	f.http.err = fmt.Errorf("%w: %w", ErrHTTPDestinationBlocked, errors.New("10.0.0.5:443 (private network)"))
+	if err := f.process(t); err != nil {
+		t.Fatalf("ProcessNext: %v", err)
+	}
+	if msg := f.failure(t).Error.Message; strings.Contains(msg, "10.0.0.5") {
+		t.Errorf("message = %q, want it without the internal address", msg)
+	}
+
+	var entry map[string]any
+	if err := json.Unmarshal(logs.Bytes(), &entry); err != nil {
+		t.Fatalf("want one JSON log entry, got %q", logs.String())
+	}
+	want := map[string]any{
+		"level": "WARN", "execution_id": "exec-1", "node_id": "fetch", "node_execution_id": "ne-1",
+		"attempt": float64(1), "error_code": CodeHTTPDestinationBlocked,
+	}
+	for key, value := range want {
+		if entry[key] != value {
+			t.Errorf("log %s = %v, want %v", key, entry[key], value)
+		}
+	}
+	if cause, _ := entry["error"].(string); !strings.Contains(cause, "10.0.0.5:443 (private network)") {
+		t.Errorf("log error = %q, want the cause", cause)
+	}
+}
+
+// Un request cortado por el contexto del nodo (el deadline del motor o el
+// apagado) no es un error del nodo: con un POST sería definitivo. El motor lo
+// registra como internal_error reintentable si todavía puede escribir.
+func TestRunHTTPInterruptedIsNotANodeFailure(t *testing.T) {
+	f := newEngineFixture(t, "post", 1)
+	node, ok := f.versions.versions[versionID].Definition().Node("post")
+	if !ok {
+		t.Fatal("node post not in the test definition")
+	}
+	out, err := f.engine.outputs(context.Background(), "exec-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	f.http.do = func(context.Context) (OutboundResponse, error) {
+		cancel()
+		return OutboundResponse{}, fmt.Errorf("%w: connection reset", ErrHTTPTimeout)
+	}
+	_, err = f.engine.runHTTP(ctx, *f.queue.claim, node, out)
+	var nodeErr *domain.NodeError
+	if err == nil || errors.As(err, &nodeErr) || !errors.Is(err, context.Canceled) {
+		t.Errorf("err = %v, want the interruption, not a node error", err)
+	}
 }
