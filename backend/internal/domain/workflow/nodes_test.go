@@ -45,7 +45,15 @@ func TestNodeConfigValidation(t *testing.T) {
 			typ:  NodeActionHTTP,
 			config: `{"method": "POST", "url": "http://api.example.com:8080/leads?src=orkestria",
 				"headers": {"Content-Type": {"kind": "literal", "value": "application/json"}},
-				"body": ` + ref + `, "connection_id": "conn_1", "timeout_ms": 15000, "retry_policy": {"max_attempts": 3}}`,
+				"body": ` + ref + `, "timeout_ms": 15000, "retry_policy": {"max_attempts": 3}}`,
+		},
+		{
+			// Nombres que contienen un marcador sin ser credenciales no deben
+			// caer: se prueba que el chequeo no es demasiado amplio.
+			name: "http ordinary headers and query",
+			typ:  NodeActionHTTP,
+			config: `{"method": "GET", "url": "https://x.io/items?src=a&page=2&monkey=1",
+				"headers": {"Accept": {"kind": "literal", "value": "application/json"}, "X-Request-Source": {"kind": "literal", "value": "orkestria"}}}`,
 		},
 		{name: "http unknown field", typ: NodeActionHTTP, config: `{"method": "GET", "url": "https://x.io", "follow_redirects": true}`, want: []string{"invalid_config@"}},
 		{name: "http lowercase method", typ: NodeActionHTTP, config: `{"method": "get", "url": "https://x.io"}`, want: []string{"invalid_value@/method"}},
@@ -83,7 +91,31 @@ func TestNodeConfigValidation(t *testing.T) {
 			config: `{"method": "GET", "url": "https://x.io", "headers": {"X-Lead": {"kind": "eval"}}}`,
 			want:   []string{"invalid_value@/headers/X-Lead/kind"},
 		},
-		{name: "http empty connection id", typ: NodeActionHTTP, config: `{"method": "GET", "url": "https://x.io", "connection_id": " "}`, want: []string{"invalid_value@/connection_id"}},
+		{name: "http connection id not available yet", typ: NodeActionHTTP, config: `{"method": "GET", "url": "https://x.io", "connection_id": "conn_1"}`, want: []string{"not_allowed@/connection_id"}},
+		{
+			name: "http credential-looking headers",
+			typ:  NodeActionHTTP,
+			config: `{"method": "GET", "url": "https://x.io", "headers": {
+				"X-Auth-Token": {"kind": "literal", "value": "a"}, "X-Api-Key": {"kind": "literal", "value": "b"},
+				"X-Session-Id": {"kind": "literal", "value": "c"}, "Set-Cookie": {"kind": "literal", "value": "d"}}}`,
+			want: []string{"sensitive_header@/headers/Set-Cookie", "sensitive_header@/headers/X-Api-Key",
+				"sensitive_header@/headers/X-Auth-Token", "sensitive_header@/headers/X-Session-Id"},
+		},
+		{
+			name: "http reserved headers",
+			typ:  NodeActionHTTP,
+			config: `{"method": "GET", "url": "https://x.io", "headers": {
+				"Host": {"kind": "literal", "value": "a"}, "Idempotency-Key": {"kind": "literal", "value": "b"},
+				"accept-encoding": {"kind": "literal", "value": "gzip"}, "Proxy-Connection": {"kind": "literal", "value": "c"}}}`,
+			want: []string{"not_allowed@/headers/Host", "not_allowed@/headers/Idempotency-Key",
+				"not_allowed@/headers/Proxy-Connection", "not_allowed@/headers/accept-encoding"},
+		},
+		{
+			name:   "http credential-looking query parameters",
+			typ:    NodeActionHTTP,
+			config: `{"method": "GET", "url": "https://x.io/items?api_key=a&Key=b&access_token=c&sig=d&q=e"}`,
+			want:   []string{"credentials_in_url@/url", "credentials_in_url@/url", "credentials_in_url@/url", "credentials_in_url@/url"},
+		},
 		{name: "http zero timeout", typ: NodeActionHTTP, config: `{"method": "GET", "url": "https://x.io", "timeout_ms": 0}`, want: []string{"invalid_value@/timeout_ms"}},
 		{name: "http timeout over max", typ: NodeActionHTTP, config: `{"method": "GET", "url": "https://x.io", "timeout_ms": 15001}`, want: []string{"invalid_value@/timeout_ms"}},
 		{
