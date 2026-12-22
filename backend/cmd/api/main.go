@@ -106,9 +106,13 @@ func run(ctx context.Context, logger *slog.Logger, level *slog.LevelVar) error {
 	defer cancel()
 	var wg sync.WaitGroup
 	if cfg.WorkerConcurrency > 0 {
-		// Sin excepciones a la política de destinos por ahora: la
-		// configuración llega con HTTP_EGRESS_ALLOWED_CIDRS.
-		httpClient := egress.NewDoer(egress.NewClient(egress.NewPolicy(nil)))
+		if allowed := cfg.HTTPEgressAllowedCIDRs; len(allowed) > 0 {
+			// Una excepción pensada para desarrollo que llega a producción
+			// abre la red interna a cualquier workflow: que se vea.
+			logger.Warn("action.http may call these non-public ranges",
+				slog.Any("http_egress_allowed_cidrs", allowed))
+		}
+		httpClient := egress.NewDoer(egress.NewClient(egress.NewPolicy(cfg.HTTPEgressAllowedCIDRs)))
 		processors, reaper := newEngines(cfg.WorkerConcurrency, pool, httpClient)
 		wg.Go(func() {
 			worker.Run(ctx, logger, processors, reaper, worker.Config{

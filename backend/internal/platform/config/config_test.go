@@ -3,6 +3,8 @@ package config
 import (
 	"log/slog"
 	"maps"
+	"net/netip"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -43,6 +45,9 @@ func TestLoadAppliesDefaults(t *testing.T) {
 	}
 	if cfg.WorkerConcurrency != 2 {
 		t.Errorf("WorkerConcurrency = %d, want 2", cfg.WorkerConcurrency)
+	}
+	if cfg.HTTPEgressAllowedCIDRs != nil {
+		t.Errorf("HTTPEgressAllowedCIDRs = %v, want none", cfg.HTTPEgressAllowedCIDRs)
 	}
 	if string(cfg.JWTSigningKey) != "0123456789abcdef0123456789abcdef" {
 		t.Error("JWTSigningKey not loaded")
@@ -132,5 +137,45 @@ func TestLoadBaseDoesNotRequireAPISecrets(t *testing.T) {
 	}
 	if _, err := LoadBase(envFrom(nil)); err == nil || !strings.Contains(err.Error(), "DATABASE_URL") {
 		t.Errorf("error = %v, want missing DATABASE_URL", err)
+	}
+}
+
+func TestLoadReadsEgressExceptions(t *testing.T) {
+	cfg, err := Load(envFrom(required(map[string]string{
+		"HTTP_EGRESS_ALLOWED_CIDRS": " 172.18.0.5/16 , fd00::1/8,10.0.0.0/8",
+	})))
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	want := []netip.Prefix{
+		netip.MustParsePrefix("172.18.0.0/16"),
+		netip.MustParsePrefix("fd00::/8"),
+		netip.MustParsePrefix("10.0.0.0/8"),
+	}
+	if !slices.Equal(cfg.HTTPEgressAllowedCIDRs, want) {
+		t.Errorf("HTTPEgressAllowedCIDRs = %v, want %v", cfg.HTTPEgressAllowedCIDRs, want)
+	}
+	if cfg, err := Load(envFrom(required(map[string]string{"HTTP_EGRESS_ALLOWED_CIDRS": "  "}))); err != nil || cfg.HTTPEgressAllowedCIDRs != nil {
+		t.Errorf("blank list = %v, %v; want no exceptions", cfg.HTTPEgressAllowedCIDRs, err)
+	}
+}
+
+func TestLoadRejectsInvalidEgressExceptions(t *testing.T) {
+	tests := map[string]string{
+		"not a range":    "10.0.0.1",
+		"garbage":        "localhost",
+		"empty item":     "10.0.0.0/8,",
+		"all IPv4":       "0.0.0.0/0",
+		"all IPv6":       "::/0",
+		"zone":           "fe80::1%eth0/64",
+		"bits too large": "10.0.0.0/33",
+	}
+	for name, value := range tests {
+		t.Run(name, func(t *testing.T) {
+			_, err := Load(envFrom(required(map[string]string{"HTTP_EGRESS_ALLOWED_CIDRS": value})))
+			if err == nil || !strings.Contains(err.Error(), "HTTP_EGRESS_ALLOWED_CIDRS") {
+				t.Errorf("err = %v, want an error naming the variable", err)
+			}
+		})
 	}
 }
