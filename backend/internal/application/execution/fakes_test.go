@@ -43,10 +43,11 @@ func (m fakeMembers) Role(_ context.Context, _, userID string) (identity.Role, e
 
 // fakeWorkflows guarda un workflow y sus versiones, aislados por workspace.
 type fakeWorkflows struct {
-	workflow   *workflow.Workflow
-	versions   map[string]*workflow.Version
-	versionErr error
-	calls      int
+	workflow     *workflow.Workflow
+	versions     map[string]*workflow.Version
+	versionErr   error
+	versionPanic any // si no es nil, GetVersion entra en panic con este valor
+	calls        int
 }
 
 func (f *fakeWorkflows) Get(_ context.Context, ws, id string) (*workflow.Workflow, error) {
@@ -59,6 +60,9 @@ func (f *fakeWorkflows) Get(_ context.Context, ws, id string) (*workflow.Workflo
 
 func (f *fakeWorkflows) GetVersion(_ context.Context, ws, wfID, id string) (*workflow.Version, error) {
 	f.calls++
+	if f.versionPanic != nil {
+		panic(f.versionPanic)
+	}
 	if f.versionErr != nil {
 		return nil, f.versionErr
 	}

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 
@@ -436,5 +437,25 @@ func TestProcessNextRecordsAFailureWhenTheResultCannotBeSaved(t *testing.T) {
 	got := f.failure(t)
 	if got.Error.Code != CodeInternalError || got.Error.Kind != domain.ErrorRetryable || got.RetryAt == nil {
 		t.Errorf("failure = %+v (error %+v), want a retryable %s", got, got.Error, CodeInternalError)
+	}
+}
+
+// Un panic mientras corre el nodo se registra como internal_error
+// reintentable. Antes lo atrapaba solo el worker: el job quedaba tomado hasta
+// que vencía el lease y, si el panic se repetía, la ejecución fallaba recién
+// después de tres leases (más de tres minutos) con un lease_expired engañoso.
+func TestProcessNextRecordsAPanicAsAnInternalError(t *testing.T) {
+	f := newEngineFixture(t, "shape", 1)
+	f.versions.versionPanic = "boom"
+	err := f.process(t)
+	if err == nil || !strings.Contains(err.Error(), "panicked: boom") || !strings.Contains(err.Error(), "goroutine") {
+		t.Fatalf("err = %v, want the panic value and its stack for the logs", err)
+	}
+	got := f.failure(t)
+	if got.Error.Code != CodeInternalError || got.Error.Kind != domain.ErrorRetryable || got.RetryAt == nil {
+		t.Errorf("failure = %+v (error %+v), want a retryable %s", got, got.Error, CodeInternalError)
+	}
+	if strings.Contains(got.Error.Message, "boom") {
+		t.Errorf("the panic value reached the user-facing error: %q", got.Error.Message)
 	}
 }

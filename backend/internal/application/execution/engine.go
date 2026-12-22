@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"runtime/debug"
 	"time"
 
 	domain "github.com/Juampi095/Orkestria/backend/internal/domain/execution"
@@ -80,7 +81,23 @@ func (e *Engine) ProcessNext(ctx context.Context) (bool, error) {
 	if claim == nil {
 		return false, nil
 	}
-	return true, e.process(ctx, *claim, now)
+	return true, e.processRecovering(ctx, *claim, now)
+}
+
+// processRecovering convierte un panic al procesar el nodo en un fallo
+// internal_error reintentable, igual que cualquier falla de infraestructura.
+// Sin esto el job quedaría tomado hasta que venza el lease y un panic
+// determinista recién fallaría la ejecución después de tres leases. El valor y
+// el stack van al error que se loguea, nunca al historial que ve el usuario.
+// Si el panic viene de la propia escritura del fallo, el recover del worker
+// es la última red.
+func (e *Engine) processRecovering(ctx context.Context, c domain.Claim, claimedAt time.Time) (err error) {
+	defer func() {
+		if v := recover(); v != nil {
+			err = e.failInternal(ctx, c, fmt.Errorf("node %s panicked: %v\n%s", c.NodeID, v, debug.Stack()))
+		}
+	}()
+	return e.process(ctx, c, claimedAt)
 }
 
 func (e *Engine) process(ctx context.Context, c domain.Claim, claimedAt time.Time) error {
