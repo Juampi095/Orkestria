@@ -2,9 +2,7 @@ package httpapi
 
 import (
 	"context"
-	"math"
 	"net/http"
-	"strconv"
 	"strings"
 	"time"
 
@@ -67,8 +65,7 @@ func (a *api) handleLogin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if allowed, wait := a.loginLimiter.allow(ip); !allowed {
-		w.Header().Set("Retry-After", strconv.Itoa(int(math.Ceil(wait.Seconds()))))
-		a.fail(w, r, errorf(http.StatusTooManyRequests, codeRateLimited, "too many login attempts; try again later"))
+		a.rateLimited(w, r, wait, "too many login attempts; try again later")
 		return
 	}
 	var req loginRequest

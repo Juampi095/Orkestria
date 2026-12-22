@@ -7,7 +7,7 @@ Orkestria is an AI-assisted business workflow automation platform for designing,
 
 It combines a visual workflow builder, a deterministic execution engine, execution history, and controlled AI capabilities. Users will be able to create workflows manually or generate a draft from natural-language instructions, validate it, and approve it before publication.
 
-> **Project status:** In development. Product scope and technical architecture are documented; implementation is starting with the repository foundation. Features described in the product brief are planned unless explicitly marked as implemented.
+> **Project status:** In development. The backend authors workflows and runs them (manually or through a webhook) on a durable PostgreSQL queue; the visual editor, HTTP and AI nodes and MCP come next. Features described in the product brief are planned unless explicitly marked as implemented.
 
 ## Goals
 
@@ -62,7 +62,7 @@ orkestria/
 │   ├── internal/application/auth/    # Login, token renewal, current user, owner bootstrap
 │   ├── internal/application/execution/ # Execution use cases and the node processing engine
 │   ├── internal/adapters/security/   # Argon2id password hashing and JWT signing
-│   ├── internal/platform/ids/        # UUID generation
+│   ├── internal/platform/ids/        # UUID and random token generation
 │   ├── internal/platform/config/     # Environment configuration
 │   ├── internal/adapters/httpapi/    # HTTP router, handlers, middleware, server lifecycle
 │   ├── internal/adapters/postgres/   # PostgreSQL connection, migrations, repositories and the durable job queue
@@ -106,7 +106,7 @@ The public demo will use fictional data, fixed sample workflows, controlled endp
 
 ## Local development
 
-> The backend exposes authentication and workflow authoring (create, version, publish, pause, resume, archive) over HTTP. Execution, the visual editor, AI and MCP come in later milestones; the frontend is still an empty shell.
+> The backend exposes authentication, workflow authoring (create, version, publish, pause, resume, archive) and execution (manual runs, webhooks, history, cancellation) over HTTP. In this milestone workflows can use the manual and webhook triggers, `data.transform` and `logic.condition`; `action.http`, the AI nodes, the visual editor and MCP come in later milestones, and the frontend is still an empty shell.
 
 ### Prerequisites
 
@@ -200,7 +200,58 @@ curl -s "$API/workflows?limit=20" -H "Authorization: Bearer $TOKEN" -H "X-Worksp
 - Saving a version only checks structure; publishing (`POST /workflows/{id}/publish` with `{"version_id": "..."}`) runs the full validation ([ADR-012](docs/architecture/decisions/ADR-012-workflow-validation-levels-and-paused-publish.md)).
 - Errors share one envelope: `{"error": {"code", "message", "request_id", "details"}}`. Branch on `code`; `request_id` matches the `X-Request-ID` header and the server logs.
 - Lists return `{"items": [...], "next_cursor": ...}`. Pass `next_cursor` back as `?cursor=` until it is `null`.
-- Roles: viewers read; editors also create, save, publish, pause and resume; only owners archive.
+- Roles: viewers read workflows and executions; editors also create, save, publish, pause, resume, run, cancel and see or rotate the webhook; only owners archive.
+
+### Running workflows
+
+Executions are asynchronous: starting one answers `202` with its id, and a worker inside the API process runs it node by node from a durable queue in PostgreSQL ([ADR-014](docs/architecture/decisions/ADR-014-durable-execution-queue-and-webhooks.md)). Continuing the session above:
+
+```bash
+H=(-H "Authorization: Bearer $TOKEN" -H "X-Workspace-ID: $WS")
+
+# 1. A workflow that normalizes an email: manual trigger -> transform
+WF=$(curl -s -X POST $API/workflows "${H[@]}" -d '{
+  "name": "Normalize email",
+  "definition": {"schema_version": "1.0",
+    "nodes": [
+      {"id": "trigger_01", "type": "trigger.manual"},
+      {"id": "transform_01", "type": "data.transform", "config": {"fields": {"email":
+        {"kind": "operation", "name": "lowercase", "args": [
+          {"kind": "reference", "node_id": "trigger_01", "path": "/payload/email"}]}}}}],
+    "edges": [{"id": "e1", "source_node_id": "trigger_01", "source_port": "next", "target_node_id": "transform_01"}]}}')
+WF_ID=$(echo "$WF" | jq -r .workflow.id)
+curl -s -X POST $API/workflows/$WF_ID/publish "${H[@]}" -d "{\"version_id\": \"$(echo "$WF" | jq -r .version.id)\"}"
+
+# 2. Run it: 202 {"execution_id": ...}
+EXEC=$(curl -s -X POST $API/workflows/$WF_ID/executions "${H[@]}" \
+  -d '{"payload": {"email": "Ana@Example.COM"}}' | jq -r .execution_id)
+
+# 3. Follow it: status and final output, the nodes in order, the event timeline
+curl -s $API/executions/$EXEC "${H[@]}"          # "status": "SUCCEEDED", "final_output": {"email": "ana@example.com"}
+curl -s $API/executions/$EXEC/nodes "${H[@]}"
+curl -s $API/executions/$EXEC/events "${H[@]}"
+curl -s "$API/executions?workflow_id=$WF_ID&status=SUCCEEDED" "${H[@]}"
+curl -s -X POST $API/executions/$EXEC/cancel "${H[@]}"   # 409 execution_finished: it already ended
+```
+
+To start a workflow from another system, give it a `trigger.webhook` trigger instead, publish it and create its endpoint. The secret is shown only once: rotating it (calling the same endpoint again) keeps the URL and retires the old secret.
+
+```bash
+# HOOK_WF_ID: a published workflow like the one above, with "type": "trigger.webhook"
+# in trigger_01 and the reference path "/body/email"
+HOOK=$(curl -s -X POST $API/workflows/$HOOK_WF_ID/webhook "${H[@]}")   # {"public_id", "path", "secret", ...}
+HOOK_PATH=$(echo "$HOOK" | jq -r .path); SECRET=$(echo "$HOOK" | jq -r .secret)
+
+# No token: the secret authenticates. 202 the first time; 200 with the same
+# execution_id when the Idempotency-Key repeats (a client retry).
+curl -s -i -X POST "http://localhost:8080$HOOK_PATH?source=crm" \
+  -H "X-Orkestria-Webhook-Secret: $SECRET" -H "Idempotency-Key: lead-1001" \
+  -H "Content-Type: application/json" -d '{"email": "Ana@Example.COM"}'
+```
+
+- The trigger's output is `{"body", "query", "headers", "received_at"}`: the JSON body, the query (first value per key) and only the `Content-Type` and `User-Agent` headers. Reference them as `/body/email`, `/query/source`.
+- An unknown endpoint and a wrong or missing secret both answer `404 webhook_not_found`. Each client IP may send a burst of 60 requests, then 1 per second (`429` with `Retry-After`).
+- Only `ACTIVE` workflows run (`409 workflow_not_active`); a run that started before a pause finishes. Executions are at-least-once: after a worker crash a node may run again, so design side effects to tolerate it.
 
 ### Database migrations
 
@@ -243,7 +294,7 @@ Schema changes are versioned SQL files in `backend/internal/adapters/postgres/mi
 
 ## Current implementation milestones
 
-See the [Architecture Specification](docs/architecture/architecture-spec.md#15-implementation-order) for the complete milestone plan. Milestones 0 (repository foundation) and 1 (domain and workflow authoring) are complete. Milestone 1.5 (authentication and the workflow API, see [ADR-011](docs/architecture/decisions/ADR-011-defer-authentication-from-m1.md)) is complete. Next is Milestone 2 (execution engine).
+See the [Architecture Specification](docs/architecture/architecture-spec.md#15-implementation-order) for the complete milestone plan. Milestones 0 (repository foundation) and 1 (domain and workflow authoring) are complete. Milestone 1.5 (authentication and the workflow API, see [ADR-011](docs/architecture/decisions/ADR-011-defer-authentication-from-m1.md)) is complete. Milestone 2 (execution engine: durable queue, worker, manual and webhook triggers, transform and condition nodes, execution history and cancellation, see [ADR-014](docs/architecture/decisions/ADR-014-durable-execution-queue-and-webhooks.md)) is complete pending its pull request. Next is Milestone 3 (HTTP integration and the visual editor).
 
 ## License
 

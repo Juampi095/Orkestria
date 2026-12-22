@@ -812,6 +812,22 @@ func TestExecutionRepositoryList(t *testing.T) {
 		t.Errorf("pages = %v, want %v", got, all)
 	}
 
+	t.Run("summaries do not read the payloads", func(t *testing.T) {
+		list, err := f.repo.List(ctx, workspaceID, execution.ExecutionFilter{}, nil, 10)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, e := range list {
+			if e.TriggerPayload != nil || e.FinalOutput != nil {
+				t.Errorf("execution %s: trigger_payload = %s, final_output = %s; want both unread", e.ID, e.TriggerPayload, e.FinalOutput)
+			}
+		}
+		full, err := f.repo.Get(ctx, workspaceID, all[0])
+		if err != nil || full.TriggerPayload == nil {
+			t.Fatalf("Get = %+v, %v; want the payload", full, err)
+		}
+	})
+
 	tests := []struct {
 		name      string
 		workspace string

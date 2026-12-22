@@ -204,12 +204,20 @@ func scalarString(path, op string, v any) (string, error) {
 // lugar de strconv.ParseFloat porque este acepta además hex, "Inf" y "NaN".
 var jsonNumberPattern = regexp.MustCompile(`^-?(0|[1-9][0-9]*)(\.[0-9]+)?([eE][+-]?[0-9]+)?$`)
 
-// Rango de los números que produce to_number. Las salidas se guardan en
+// Rango de los números que soporta Orkestria: los que produce to_number y
+// los que acepta un payload de ejecución. Todo se guarda en
 // jsonb, que almacena los números como numeric de PostgreSQL (hasta 131072
 // dígitos enteros y 16383 decimales): un número válido para JSON como 1e200000
 // no entra y haría fallar el guardado. Estos límites quedan muy por dentro de
 // ese rango y cubren cualquier valor de negocio razonable.
 const maxNumberText = 100
+
+// maxExponent acota el exponente escrito. Hace falta además del rango de
+// magnitud por el cero: no tiene magnitud, pero numeric guarda la escala que
+// implica su exponente (0e-16383 son 16385 caracteres al leerlo y 0e-20000 ya
+// no entra). Ningún número dentro del rango necesita un exponente mayor: la
+// magnitud aporta hasta 1000 y los dígitos de la mantisa, menos de 100.
+const maxExponent = 1100
 
 var (
 	minNumberMagnitude = mustParseNumber("1e-1000")
@@ -224,11 +232,18 @@ func mustParseNumber(s string) *big.Float {
 	return f
 }
 
-// storableNumber indica si un número ya validado con la gramática JSON entra
-// en el rango soportado: cero o una magnitud entre 1e-1000 y 1e1000.
-func storableNumber(s string) bool {
+// SupportedNumber indica si un número ya validado con la gramática JSON entra
+// en el rango soportado: hasta 100 caracteres, exponente de -1100 a 1100 y
+// cero o una magnitud desde 1e-1000 hasta menos de 1e1000.
+func SupportedNumber(s string) bool {
 	if len(s) > maxNumberText {
 		return false
+	}
+	if i := strings.IndexAny(s, "eE"); i >= 0 {
+		exp, err := strconv.Atoi(s[i+1:])
+		if err != nil || exp < -maxExponent || exp > maxExponent {
+			return false
+		}
 	}
 	f, _, err := big.ParseFloat(s, 10, numberPrecision, big.ToNearestEven)
 	if err != nil || f.IsInf() {
@@ -252,7 +267,7 @@ func toNumber(path string, v any) (any, error) {
 		if !jsonNumberPattern.MatchString(s) {
 			return nil, evalError(EvalCodeInvalidNumber, path+"/args/0", "to_number cannot parse %q as a number", truncate(x))
 		}
-		if !storableNumber(s) {
+		if !SupportedNumber(s) {
 			return nil, evalError(EvalCodeInvalidNumber, path+"/args/0", "to_number: %q is out of the supported range", truncate(x))
 		}
 		return json.Number(s), nil
@@ -392,9 +407,11 @@ func compareNumbers(op string, left, right any) (int, error) {
 	return l.Cmp(r), nil
 }
 
-// numberPrecision son los bits de mantisa para comparar números: unos 60
-// dígitos decimales, suficientes para que ids enteros grandes no colisionen.
-const numberPrecision = 200
+// numberPrecision son los bits de mantisa para comparar números: unos 115
+// dígitos decimales. Un número soportado tiene menos de 100 dígitos
+// (maxNumberText, ~330 bits), así que la comparación es exacta: dos ids
+// enteros grandes que difieren en el último dígito nunca son iguales.
+const numberPrecision = 384
 
 func numberValue(path, op string, v any) (*big.Float, error) {
 	n, ok := v.(json.Number)

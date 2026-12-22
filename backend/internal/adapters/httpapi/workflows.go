@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
-	"strconv"
 	"strings"
 	"time"
 
@@ -151,10 +150,14 @@ func (a *api) handleListWorkflows(w http.ResponseWriter, r *http.Request) {
 		a.fail(w, r, err)
 		return
 	}
-	in, err := parseListQuery(r)
+	query, err := parsePageQuery(r.URL.Query(), authoring.MaxPageSize)
 	if err != nil {
 		a.fail(w, r, err)
 		return
+	}
+	in := authoring.ListWorkflowsInput{Limit: query.Limit}
+	if query.After != nil {
+		in.After = &authoring.WorkflowCursor{UpdatedAt: query.After.At, ID: query.After.ID}
 	}
 	page, err := a.deps.Workflows.ListWorkflows(r.Context(), actor, in)
 	if err != nil {
@@ -166,34 +169,10 @@ func (a *api) handleListWorkflows(w http.ResponseWriter, r *http.Request) {
 		resp.Items[i] = newWorkflowResponse(wf)
 	}
 	if page.Next != nil {
-		cursor := encodeCursor(*page.Next)
+		cursor := encodeCursor(page.Next.UpdatedAt, page.Next.ID)
 		resp.NextCursor = &cursor
 	}
 	writeJSON(w, http.StatusOK, resp)
-}
-
-// parseListQuery lee ?limit= y ?cursor=. Sin limit, el caso de uso aplica el
-// tamaño por defecto; uno fuera de rango es un error del cliente y no se
-// corrige en silencio.
-func parseListQuery(r *http.Request) (authoring.ListWorkflowsInput, error) {
-	var in authoring.ListWorkflowsInput
-	q := r.URL.Query()
-	if raw := q.Get("limit"); raw != "" {
-		limit, err := strconv.Atoi(raw)
-		if err != nil || limit < 1 || limit > authoring.MaxPageSize {
-			return in, errorf(http.StatusBadRequest, codeBadRequest,
-				"limit must be an integer between 1 and "+strconv.Itoa(authoring.MaxPageSize))
-		}
-		in.Limit = limit
-	}
-	if raw := q.Get("cursor"); raw != "" {
-		cursor, err := decodeCursor(raw)
-		if err != nil {
-			return in, err
-		}
-		in.After = &cursor
-	}
-	return in, nil
 }
 
 func (a *api) handleGetWorkflow(w http.ResponseWriter, r *http.Request) {

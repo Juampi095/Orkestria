@@ -353,6 +353,302 @@ paths:
         "404": { $ref: "#/components/responses/NotFound" }
         "409": { $ref: "#/components/responses/Conflict" }
 
+  /api/v1/workflows/{workflowId}/executions:
+    parameters:
+      - $ref: "#/components/parameters/WorkspaceID"
+      - $ref: "#/components/parameters/WorkflowID"
+    post:
+      summary: Run the published version with a manual payload. Owner or editor.
+      description: |
+        The execution is queued and processed later by a worker: poll
+        `GET /executions/{executionId}` for its status. The workflow must be ACTIVE
+        (`409 workflow_not_active`) and its published version must start with
+        `trigger.manual` (`409 trigger_mismatch`). `payload` becomes the trigger's
+        `payload` output; omitted, it is `{}`.
+      operationId: startExecution
+      security: [{ bearerAuth: [] }]
+      requestBody:
+        required: true
+        description: |
+          At most 256 KiB. Text must be valid UTF-8 without NUL characters or unpaired
+          surrogate escapes; numbers at most 100 characters, with an exponent from -1100
+          to 1100 and a magnitude of zero or from 1e-1000 up to (not including) 1e1000
+          (`400 invalid_json`).
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              properties:
+                payload: { description: Any JSON value. }
+      responses:
+        "202":
+          description: Queued.
+          headers:
+            Location:
+              description: URL of the new execution.
+              schema: { type: string }
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ExecutionAccepted" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "413": { $ref: "#/components/responses/BodyTooLarge" }
+
+  /api/v1/executions:
+    parameters:
+      - $ref: "#/components/parameters/WorkspaceID"
+    get:
+      summary: List the workspace's executions, newest first. Any member.
+      description: A summary per execution, without `trigger_payload` or `final_output`; read one execution for those.
+      operationId: listExecutions
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - name: workflow_id
+          in: query
+          schema: { type: string, format: uuid }
+          description: Only this workflow's executions. An unknown id (or one in another workspace) returns an empty list.
+        - name: status
+          in: query
+          schema: { $ref: "#/components/schemas/ExecutionStatus" }
+          description: Any other value is `400 bad_request`.
+        - name: limit
+          in: query
+          schema: { type: integer, minimum: 1, maximum: 100, default: 50 }
+          description: Out of range is `400 bad_request`.
+        - name: cursor
+          in: query
+          schema: { type: string }
+          description: The `next_cursor` of the previous page, unchanged, with the same filters. Anything else is `400 invalid_cursor`.
+      responses:
+        "200":
+          description: One page.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items, next_cursor]
+                properties:
+                  items:
+                    type: array
+                    items: { $ref: "#/components/schemas/ExecutionSummary" }
+                  next_cursor:
+                    type: [string, "null"]
+                    description: Null on the last page.
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+
+  /api/v1/executions/{executionId}:
+    parameters:
+      - $ref: "#/components/parameters/WorkspaceID"
+      - $ref: "#/components/parameters/ExecutionID"
+    get:
+      summary: Status and summary of an execution, with what came in and what came out. Any member.
+      operationId: getExecution
+      security: [{ bearerAuth: [] }]
+      responses:
+        "200": { $ref: "#/components/responses/Execution" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+
+  /api/v1/executions/{executionId}/nodes:
+    parameters:
+      - $ref: "#/components/parameters/WorkspaceID"
+      - $ref: "#/components/parameters/ExecutionID"
+    get:
+      summary: The nodes the execution reached, in order, with inputs, outputs and errors. Any member.
+      description: Values are shown as stored; redaction of sensitive values arrives with the HTTP and AI nodes (Milestone 3).
+      operationId: listExecutionNodes
+      security: [{ bearerAuth: [] }]
+      responses:
+        "200":
+          description: All the reached nodes (at most one per node of the graph).
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items:
+                    type: array
+                    items: { $ref: "#/components/schemas/NodeExecution" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+
+  /api/v1/executions/{executionId}/events:
+    parameters:
+      - $ref: "#/components/parameters/WorkspaceID"
+      - $ref: "#/components/parameters/ExecutionID"
+    get:
+      summary: The execution's event timeline, in order. Any member.
+      operationId: listExecutionEvents
+      security: [{ bearerAuth: [] }]
+      responses:
+        "200":
+          description: Every event, ordered by `sequence`.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items:
+                    type: array
+                    items: { $ref: "#/components/schemas/ExecutionEvent" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+
+  /api/v1/executions/{executionId}/cancel:
+    parameters:
+      - $ref: "#/components/parameters/WorkspaceID"
+      - $ref: "#/components/parameters/ExecutionID"
+    post:
+      summary: Request cancellation. Owner or editor.
+      description: |
+        A queued execution becomes CANCELLED at once. A running one becomes
+        CANCEL_REQUESTED and is cancelled when its current node finishes. Repeating the
+        request while CANCEL_REQUESTED is accepted; a finished execution answers
+        `409 execution_finished`.
+      operationId: cancelExecution
+      security: [{ bearerAuth: [] }]
+      responses:
+        "200": { $ref: "#/components/responses/Execution" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
+
+  /api/v1/workflows/{workflowId}/webhook:
+    parameters:
+      - $ref: "#/components/parameters/WorkspaceID"
+      - $ref: "#/components/parameters/WorkflowID"
+    post:
+      summary: Create the workflow's webhook, or rotate its secret. Owner or editor.
+      description: |
+        One webhook per workflow. The first call creates it; later calls keep its
+        `public_id` (the URL does not change) and replace the secret, which stops working
+        at once, with no grace period. A disabled webhook is enabled again. Allowed in any
+        status except ARCHIVED (`409 workflow_archived`), so the sender can be configured
+        before publishing. The secret is returned only in this response; only its hash is stored.
+      operationId: rotateWebhook
+      security: [{ bearerAuth: [] }]
+      responses:
+        "200":
+          description: "The webhook with its new secret. Sent with `Cache-Control: no-store`."
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/Webhook"
+                  - type: object
+                    required: [secret]
+                    properties:
+                      secret:
+                        type: string
+                        description: Send it in the `X-Orkestria-Webhook-Secret` header. Shown only once.
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
+    get:
+      summary: The workflow's webhook, without its secret. Owner or editor.
+      description: "`404 webhook_not_found` if the workflow has none yet; `404 workflow_not_found` if the workflow does not exist."
+      operationId: getWebhook
+      security: [{ bearerAuth: [] }]
+      responses:
+        "200":
+          description: The webhook.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Webhook" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+
+  /api/v1/hooks/{publicId}:
+    post:
+      summary: Public trigger. Starts an execution of the workflow behind the webhook.
+      description: |
+        Authenticated by the `X-Orkestria-Webhook-Secret` header, not by a token. An
+        unknown `publicId`, a disabled webhook and a missing or wrong secret all answer
+        the same `404 webhook_not_found`.
+
+        The workflow receives the body, the query (first value of each parameter) and the
+        allowlisted headers `content-type` and `user-agent`; nothing else of the request
+        is stored. With an `Idempotency-Key` already used on this webhook, nothing is
+        created and the original execution is returned with `200`, even if the body
+        differs or the workflow was paused since.
+
+        Rate limited per client IP (60 requests, 1 more every second).
+      operationId: triggerWebhook
+      security: []
+      parameters:
+        - name: publicId
+          in: path
+          required: true
+          schema: { type: string, pattern: "^[A-Za-z0-9_-]{22}$" }
+        - name: X-Orkestria-Webhook-Secret
+          in: header
+          required: true
+          schema: { type: string }
+        - name: Idempotency-Key
+          in: header
+          schema: { type: string, minLength: 1, maxLength: 255 }
+          description: Optional. Retries with the same key return the original execution. Invalid is `400 invalid_idempotency_key`.
+      requestBody:
+        required: true
+        description: |
+          Any JSON value, at most 256 KiB, valid UTF-8, without NUL characters or unpaired
+          surrogate escapes, and with numbers in the supported range (as in `startExecution`).
+          The query may have at most 20 parameters; each name and value, and each allowlisted header,
+          at most 256 characters (`400 bad_request`).
+        content:
+          application/json:
+            schema: {}
+      responses:
+        "200":
+          description: Replay of an `Idempotency-Key` already used; the original execution.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ExecutionAccepted" }
+        "202":
+          description: Queued.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ExecutionAccepted" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "404":
+          description: "`webhook_not_found`."
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ErrorEnvelope" }
+        "409":
+          description: "`workflow_not_active` or `trigger_mismatch` (the published version does not start with `trigger.webhook`)."
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ErrorEnvelope" }
+        "413": { $ref: "#/components/responses/BodyTooLarge" }
+        "429":
+          description: "`rate_limited`. `Retry-After` says how many seconds to wait."
+          headers:
+            Retry-After: { schema: { type: integer } }
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ErrorEnvelope" }
+
 components:
   securitySchemes:
     bearerAuth:
@@ -375,6 +671,11 @@ components:
       in: path
       required: true
       schema: { type: string, format: uuid }
+    ExecutionID:
+      name: executionId
+      in: path
+      required: true
+      schema: { type: string, format: uuid }
 
   responses:
     Token:
@@ -388,13 +689,18 @@ components:
               access_token: { type: string }
               token_type: { type: string, const: Bearer }
               expires_at: { type: string, format: date-time }
+    Execution:
+      description: The execution.
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Execution" }
     WorkflowUpdated:
       description: The workflow after the change.
       content:
         application/json:
           schema: { $ref: "#/components/schemas/Workflow" }
     BadRequest:
-      description: "Malformed request: `invalid_json`, `bad_request`, `missing_workspace`, `invalid_cursor`."
+      description: "Malformed request: `invalid_json`, `bad_request`, `missing_workspace`, `invalid_cursor`, `invalid_idempotency_key`."
       content:
         application/json:
           schema: { $ref: "#/components/schemas/ErrorEnvelope" }
@@ -409,12 +715,16 @@ components:
         application/json:
           schema: { $ref: "#/components/schemas/ErrorEnvelope" }
     NotFound:
-      description: "`workflow_not_found` or `version_not_found`. Also for resources in another workspace."
+      description: "`workflow_not_found`, `version_not_found`, `execution_not_found` or `webhook_not_found`. Also for resources in another workspace."
       content:
         application/json:
           schema: { $ref: "#/components/schemas/ErrorEnvelope" }
     Conflict:
-      description: "`invalid_transition` (the current status does not allow it) or `workflow_archived` (saving a version of an archived workflow)."
+      description: |
+        `invalid_transition` (the current status does not allow it), `workflow_archived`
+        (changing an archived workflow), `workflow_not_active` (running a workflow that is
+        not ACTIVE), `trigger_mismatch` (the published version starts with another trigger)
+        or `execution_finished` (cancelling a finished execution).
       content:
         application/json:
           schema: { $ref: "#/components/schemas/ErrorEnvelope" }
@@ -493,6 +803,91 @@ components:
           type: [string, "null"]
           format: date-time
           description: First publish of this version; republishing does not change it.
+
+    ExecutionStatus:
+      type: string
+      enum: [QUEUED, RUNNING, CANCEL_REQUESTED, SUCCEEDED, FAILED, CANCELLED]
+
+    ExecutionAccepted:
+      type: object
+      required: [execution_id]
+      properties:
+        execution_id: { type: string, format: uuid }
+
+    ExecutionSummary:
+      type: object
+      required: [id, workspace_id, workflow_id, workflow_version_id, trigger_type, status, created_at, started_at, finished_at, cancel_requested_at]
+      properties:
+        id: { type: string, format: uuid }
+        workspace_id: { type: string, format: uuid }
+        workflow_id: { type: string, format: uuid }
+        workflow_version_id: { type: string, format: uuid, description: The published version it runs; it never changes. }
+        trigger_type: { type: string, enum: [manual, webhook] }
+        status: { $ref: "#/components/schemas/ExecutionStatus" }
+        created_at: { type: string, format: date-time }
+        started_at: { type: [string, "null"], format: date-time, description: When a worker took its trigger. }
+        finished_at: { type: [string, "null"], format: date-time }
+        cancel_requested_at: { type: [string, "null"], format: date-time }
+
+    Execution:
+      allOf:
+        - $ref: "#/components/schemas/ExecutionSummary"
+        - type: object
+          required: [idempotency_key, trigger_payload, final_output]
+          properties:
+            idempotency_key: { type: [string, "null"], description: "The webhook request's `Idempotency-Key`, if any." }
+            trigger_payload:
+              description: |
+                What started it: the manual `payload`, or for a webhook
+                `{"body": ..., "query": {...}, "headers": {...}}`.
+            final_output:
+              description: Output of the last node; null until SUCCEEDED.
+
+    NodeExecution:
+      type: object
+      required: [id, node_id, node_type, status, attempt_count, input, output, error, created_at, started_at, finished_at]
+      properties:
+        id: { type: string, format: uuid }
+        node_id: { type: string, description: The node's id in the version's definition. }
+        node_type: { type: string }
+        status: { type: string, enum: [QUEUED, RUNNING, RETRY_WAIT, SUCCEEDED, FAILED, CANCELLED] }
+        attempt_count: { type: integer, minimum: 0 }
+        input: { description: "What the node evaluated (for example a condition's operands); `{}` when nothing applies." }
+        output: { description: Null unless SUCCEEDED. }
+        error:
+          type: [object, "null"]
+          description: The last failed attempt; cleared when a retry succeeds (the history stays in the events).
+          properties:
+            kind: { type: string, enum: [permanent, retryable] }
+            code: { type: string, description: "Stable, for example `type_mismatch`, `execution_timeout` or `unsupported_node`." }
+            message: { type: string }
+        created_at: { type: string, format: date-time }
+        started_at: { type: [string, "null"], format: date-time }
+        finished_at: { type: [string, "null"], format: date-time }
+
+    ExecutionEvent:
+      type: object
+      required: [id, node_execution_id, sequence, type, payload, occurred_at]
+      properties:
+        id: { type: string, format: uuid }
+        node_execution_id: { type: [string, "null"], format: uuid, description: Null for events of the whole execution. }
+        sequence: { type: integer, description: Total order of the execution's events. }
+        type:
+          type: string
+          description: "`execution.*` (queued, started, succeeded, failed, cancel_requested, cancelled) or `node.*` (queued, started, succeeded, retry_scheduled, lease_expired, failed, cancelled)."
+        payload: { type: object }
+        occurred_at: { type: string, format: date-time }
+
+    Webhook:
+      type: object
+      required: [workflow_id, public_id, path, enabled, created_at, updated_at]
+      properties:
+        workflow_id: { type: string, format: uuid }
+        public_id: { type: string, pattern: "^[A-Za-z0-9_-]{22}$" }
+        path: { type: string, description: "Where the sender POSTs, relative to the API's base URL: `/api/v1/hooks/{public_id}`." }
+        enabled: { type: boolean }
+        created_at: { type: string, format: date-time }
+        updated_at: { type: string, format: date-time, description: Last rotation. }
 
     Definition:
       type: object

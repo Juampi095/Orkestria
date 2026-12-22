@@ -6,6 +6,7 @@ import (
 	"net"
 	"net/http"
 	"net/netip"
+	"strconv"
 	"sync"
 	"time"
 )
@@ -74,6 +75,13 @@ func (l *ipRateLimiter) allow(ip netip.Addr) (bool, time.Duration) {
 	}
 	b.tokens--
 	return true, 0
+}
+
+// rateLimited responde 429 con Retry-After en segundos enteros, redondeando
+// hacia arriba: reintentar antes volvería a fallar.
+func (a *api) rateLimited(w http.ResponseWriter, r *http.Request, wait time.Duration, message string) {
+	w.Header().Set("Retry-After", strconv.Itoa(int(math.Ceil(wait.Seconds()))))
+	a.fail(w, r, errorf(http.StatusTooManyRequests, codeRateLimited, message))
 }
 
 func (l *ipRateLimiter) refilled(b *bucket, now time.Time) float64 {

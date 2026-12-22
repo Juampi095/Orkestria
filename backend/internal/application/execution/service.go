@@ -48,6 +48,7 @@ type ExecutionStore interface {
 	Get(ctx context.Context, workspaceID, executionID string) (domain.Execution, error)
 	// List devuelve hasta limit ejecuciones en orden (created_at DESC, id
 	// DESC), filtradas y empezando después de after (nil = desde el principio).
+	// Son resúmenes: sin TriggerPayload ni FinalOutput.
 	List(ctx context.Context, workspaceID string, filter domain.ExecutionFilter, after *domain.ExecutionCursor, limit int) ([]domain.Execution, error)
 	Nodes(ctx context.Context, workspaceID, executionID string) ([]domain.NodeExecution, error)
 	Events(ctx context.Context, workspaceID, executionID string) ([]domain.Event, error)
