@@ -362,3 +362,43 @@ func TestAPIMeListsOnlyOwnWorkspaces(t *testing.T) {
 		t.Error("/auth/me lists a workspace the user does not belong to")
 	}
 }
+
+// TestAPIRejectsUnstorableDefinitions: la config de cada nodo se guarda cruda
+// en jsonb. Lo que encoding/json acepta y PostgreSQL rechaza tiene que
+// responder 422 con su path, no 500 al insertar, y el mensaje no puede nombrar
+// tipos de Go.
+func TestAPIRejectsUnstorableDefinitions(t *testing.T) {
+	env := newAPIEnv(t)
+	const valuePath = "/definition/nodes/1/config/fields/f/value"
+	const configPath = "/definition/nodes/1/config"
+	for name, tt := range map[string]struct{ literal, path string }{
+		"unpaired surrogate escape":     {`"\ud800"`, configPath},
+		"invalid UTF-8":                 {"\"\xff\"", configPath},
+		"zero with a huge exponent":     {`0e-20000`, valuePath},
+		"number beyond float64":         {`1e1000000`, valuePath},
+		"number beyond supported range": {`1e1000`, valuePath},
+	} {
+		t.Run(name, func(t *testing.T) {
+			definition := `{"schema_version": "1.0", "nodes": [
+				{"id": "trigger_01", "type": "trigger.manual"},
+				{"id": "transform_01", "type": "data.transform", "config": {"fields": {"f": {"kind": "literal", "value": ` + tt.literal + `}}}}],
+				"edges": [{"id": "e1", "source_node_id": "trigger_01", "source_port": "next", "target_node_id": "transform_01"}]}`
+			var body struct {
+				Error struct {
+					Details []struct{ Code, Path, Message string } `json:"details"`
+				} `json:"error"`
+			}
+			env.do(http.MethodPost, "/api/v1/workflows", env.ownerA.token, env.workspaceA,
+				`{"name": "unstorable", "definition": `+definition+`}`).
+				expect(http.StatusUnprocessableEntity, "validation_failed").decode(&body)
+			if d := body.Error.Details; len(d) != 1 || d[0].Code != "invalid_value" || d[0].Path != tt.path {
+				t.Errorf("details = %+v, want one invalid_value at %s", d, tt.path)
+			}
+			for _, d := range body.Error.Details {
+				if strings.Contains(d.Message, "float64") || strings.Contains(d.Message, "Go struct") {
+					t.Errorf("message names Go types: %q", d.Message)
+				}
+			}
+		})
+	}
+}

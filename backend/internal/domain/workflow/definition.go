@@ -6,7 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"maps"
+	"reflect"
 	"slices"
 	"strings"
 )
@@ -110,7 +110,7 @@ func (d Definition) validateStructure(l Limits) problems {
 	if len(ps) > 0 {
 		return ps
 	}
-	if ps := d.nulProblems(); len(ps) > 0 {
+	if ps := d.storableProblems(); len(ps) > 0 {
 		return ps
 	}
 
@@ -152,47 +152,38 @@ func (d Definition) validateStructure(l Limits) problems {
 	return ps
 }
 
-// nulProblems rechaza el carácter NUL en cualquier texto o clave de la
-// definición, incluida la config. No tiene uso legítimo y PostgreSQL no lo
-// acepta ni en text ni en jsonb: sin este chequeo, el error aparecería recién
-// al guardar, como fallo interno y sin path. Se recorre el JSON genérico para
-// cubrir también la config, que el dominio guarda cruda.
-func (d Definition) nulProblems() problems {
+// storableProblems rechaza lo que jsonb no acepta (ver storable.go) en
+// cualquier parte de la definición: el carácter NUL en un texto o una clave,
+// números fuera del rango soportado y, en la config, que se guarda cruda, UTF-8
+// inválido y escapes de surrogates sin pareja. Sin este chequeo el error
+// aparecería recién al guardar, como un 500 sin path.
+func (d Definition) storableProblems() problems {
 	var ps problems
+	for i, n := range d.Nodes {
+		if reason := encodingProblem(n.Config); reason != "" {
+			ps.add(CodeInvalidValue, nodePath(i)+"/config", "config %s", reason)
+		}
+	}
+	if len(ps) > 0 {
+		return ps
+	}
+	// Se recorre el JSON genérico para cubrir también la config, que el
+	// dominio guarda cruda, con los paths de la definición.
 	raw, err := json.Marshal(d)
 	if err != nil {
-		ps.add(CodeInvalidJSON, "", "definition cannot be encoded: %v", err)
+		ps.add(CodeInvalidJSON, "", "definition cannot be encoded")
 		return ps
 	}
-	var doc any
-	if err := json.Unmarshal(raw, &doc); err != nil {
-		ps.add(CodeInvalidJSON, "", "definition cannot be decoded: %v", err)
+	doc, err := decodeWithNumbers(raw)
+	if err != nil {
+		ps.add(CodeInvalidJSON, "", "definition cannot be decoded")
 		return ps
 	}
-	findNUL(doc, "", &ps)
+	walkUnstorable(doc, "", func(path, reason string) bool {
+		ps.add(CodeInvalidValue, path, "value %s", reason)
+		return true
+	})
 	return ps
-}
-
-func findNUL(v any, path string, ps *problems) {
-	switch t := v.(type) {
-	case string:
-		if containsNUL(t) {
-			ps.add(CodeInvalidValue, path, "text must not contain NUL characters")
-		}
-	case map[string]any:
-		for _, key := range slices.Sorted(maps.Keys(t)) {
-			childPath := path + "/" + escapePointerToken(key)
-			if containsNUL(key) {
-				ps.add(CodeInvalidValue, childPath, "keys must not contain NUL characters")
-				continue
-			}
-			findNUL(t[key], childPath, ps)
-		}
-	case []any:
-		for i, item := range t {
-			findNUL(item, fmt.Sprintf("%s/%d", path, i), ps)
-		}
-	}
 }
 
 func containsNUL(s string) bool { return strings.ContainsRune(s, 0) }
@@ -295,6 +286,10 @@ func describeDecodeError(err error) error {
 		return errors.New("unexpected end of JSON")
 	case errors.As(err, &typeErr) && typeErr.Field == "":
 		return fmt.Errorf("expected a JSON object, got %s", typeErr.Value)
+	// Un número en un campo numérico que no entra en su tipo de Go (1e1000000
+	// en position.x, 1.5 en timeout_ms): el tipo JSON es correcto, el valor no.
+	case errors.As(err, &typeErr) && isNumberKind(typeErr) && strings.HasPrefix(typeErr.Value, "number"):
+		return fmt.Errorf("field %q has a number out of range or not allowed here (got %s)", typeErr.Field, typeErr.Value)
 	case errors.As(err, &typeErr):
 		return fmt.Errorf("field %q has the wrong type (got %s)", typeErr.Field, typeErr.Value)
 	case strings.HasPrefix(err.Error(), "json: unknown field "):
@@ -302,6 +297,20 @@ func describeDecodeError(err error) error {
 		return errors.New(strings.TrimPrefix(err.Error(), "json: "))
 	default:
 		return errors.New("malformed JSON")
+	}
+}
+
+func isNumberKind(typeErr *json.UnmarshalTypeError) bool {
+	if typeErr.Type == nil {
+		return false
+	}
+	switch typeErr.Type.Kind() {
+	case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64,
+		reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64,
+		reflect.Float32, reflect.Float64:
+		return true
+	default:
+		return false
 	}
 }
 

@@ -1,14 +1,12 @@
 package httpapi
 
 import (
-	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"strings"
-	"unicode/utf8"
 
 	"github.com/Juampi095/Orkestria/backend/internal/domain/workflow"
 )
@@ -68,91 +66,14 @@ func decodeError(err error, maxBytes int64) error {
 }
 
 // checkStorableJSON valida un JSON que se guarda tal cual (jsonb) sin pasar
-// por un tipo de Go. encoding/json acepta cosas que PostgreSQL rechaza, y eso
-// no debe terminar en un 500: UTF-8 inválido, el carácter NUL (\u0000) en un
-// texto o una clave, un escape \uD800–\uDFFF sin su pareja y números fuera
-// del rango de numeric. Los números se acotan además al rango soportado
-// (workflow.SupportedNumber): un exponente enorme ocupa pocos bytes en el
-// request pero miles de dígitos en cada lectura. raw ya es JSON válido; what
+// por un tipo de Go, con las reglas de workflow.CheckStorableJSON: lo que
+// PostgreSQL rechaza no debe terminar en un 500. raw ya es JSON válido; what
 // nombra el valor en el mensaje ("payload", "request body").
 func checkStorableJSON(raw []byte, what string) error {
-	if !utf8.Valid(raw) {
-		return invalidJSON(what + " must be valid UTF-8")
+	if problem := workflow.CheckStorableJSON(raw); problem != nil {
+		return invalidJSON(what + " " + problem.Reason)
 	}
-	if hasLoneSurrogate(raw) {
-		return invalidJSON(what + " must not contain unpaired UTF-16 surrogate escapes")
-	}
-	dec := json.NewDecoder(bytes.NewReader(raw))
-	// Sin UseNumber, un número fuera del rango de float64 (1e400) fallaría
-	// acá aunque jsonb lo acepta.
-	dec.UseNumber()
-	for {
-		tok, err := dec.Token()
-		if errors.Is(err, io.EOF) {
-			return nil
-		}
-		if err != nil {
-			return invalidJSON(what + " must be valid JSON")
-		}
-		switch v := tok.(type) {
-		case string: // Token devuelve como string tanto los textos como las claves.
-			if strings.ContainsRune(v, 0) {
-				return invalidJSON(what + " must not contain NUL characters")
-			}
-		case json.Number:
-			if !workflow.SupportedNumber(v.String()) {
-				return invalidJSON(what + " contains a number outside the supported range (magnitude 1e-1000 to 1e1000, at most 100 characters)")
-			}
-		}
-	}
-}
-
-// hasLoneSurrogate busca escapes \uXXXX de un surrogate UTF-16 sin pareja.
-// encoding/json los convierte en U+FFFD, así que no se ven en los tokens; hay
-// que mirar el texto. En un JSON válido toda barra invertida abre un escape
-// dentro de un string, por eso alcanza con recorrer los escapes.
-func hasLoneSurrogate(raw []byte) bool {
-	for i := 0; i < len(raw); i++ {
-		if raw[i] != '\\' {
-			continue
-		}
-		i++ // el carácter escapado
-		if raw[i] != 'u' {
-			continue
-		}
-		r := hexRune(raw[i+1 : i+5])
-		i += 4
-		switch {
-		case r >= 0xDC00 && r <= 0xDFFF: // low sin high delante
-			return true
-		case r >= 0xD800 && r <= 0xDBFF:
-			if i+6 >= len(raw) || raw[i+1] != '\\' || raw[i+2] != 'u' {
-				return true
-			}
-			if low := hexRune(raw[i+3 : i+7]); low < 0xDC00 || low > 0xDFFF {
-				return true
-			}
-			i += 6
-		}
-	}
-	return false
-}
-
-// hexRune decodifica 4 dígitos hexadecimales ya validados por el parser JSON.
-func hexRune(digits []byte) rune {
-	var r rune
-	for _, c := range digits {
-		r <<= 4
-		switch {
-		case c >= '0' && c <= '9':
-			r |= rune(c - '0')
-		case c >= 'a' && c <= 'f':
-			r |= rune(c - 'a' + 10)
-		default:
-			r |= rune(c - 'A' + 10)
-		}
-	}
-	return r
+	return nil
 }
 
 func invalidJSON(message string) error {
