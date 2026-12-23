@@ -47,6 +47,7 @@
 }
 
 .canvas {
+  --xy-edge-stroke: var(--color-control-border);
   flex: 1;
   min-width: 0;
   border: 1px solid var(--color-border);

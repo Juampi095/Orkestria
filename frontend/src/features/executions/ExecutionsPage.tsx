@@ -1,4 +1,5 @@
 import { Link, useParams, useSearchParams } from 'react-router';
+import { ActionButton } from '../../components/ActionButton';
 import { ErrorNotice } from '../../components/ErrorNotice';
 import { formatDateTime, formatDuration } from '../../lib/time';
 import { useWorkflow } from '../workflows/queries';
@@ -119,13 +120,17 @@ function ExecutionList({ workflowId, status }: ExecutionListProps) {
       )}
       <div className="actions">
         {/* Las que llegan por webhook no avisan: con todo terminado, no hay polling. */}
-        <button type="button" disabled={isFetching} onClick={() => void refetch()}>
+        <ActionButton unavailable={isFetching} onClick={() => void refetch()}>
           Refresh
-        </button>
-        {hasNextPage && (
-          <button type="button" disabled={isFetching} onClick={() => void fetchNextPage()}>
-            {isFetchingNextPage ? 'Loading…' : 'Load more'}
-          </button>
+        </ActionButton>
+        {/* Sigue ahí después de la última página: si desapareciera, se perdería el foco. */}
+        {(hasNextPage || data.pages.length > 1) && (
+          <ActionButton
+            unavailable={!hasNextPage || isFetching}
+            onClick={() => void fetchNextPage()}
+          >
+            {isFetchingNextPage ? 'Loading…' : hasNextPage ? 'Load more' : 'No more executions'}
+          </ActionButton>
         )}
       </div>
     </>

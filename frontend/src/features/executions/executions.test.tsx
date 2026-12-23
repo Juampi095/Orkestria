@@ -322,6 +322,7 @@ describe('execution page', () => {
 
     await status('Cancelling');
     expect(screen.queryByRole('button', { name: 'Cancel execution' })).toBeNull();
+    expect(document.activeElement?.textContent).toBe('Cancelling');
   });
 
   it('shows the result if it finished before the cancellation', async () => {

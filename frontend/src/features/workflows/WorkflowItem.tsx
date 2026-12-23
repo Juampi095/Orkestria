@@ -1,6 +1,8 @@
-import { useState } from 'react';
+import { useRef, useState } from 'react';
+import { flushSync } from 'react-dom';
 import { Link } from 'react-router';
 import { ApiError } from '../../api/errors';
+import { ActionButton } from '../../components/ActionButton';
 import { Dialog } from '../../components/Dialog';
 import { formatDateTime } from '../../lib/time';
 import type { Workspace } from '../workspaces/useWorkspace';
@@ -21,15 +23,26 @@ export function WorkflowItem({ workspace, workflow }: WorkflowItemProps) {
   const lifecycle = useWorkflowLifecycle(workspace.id, workflow.id);
   const canEdit = canEditWorkflows(workspace.role);
 
+  const link = useRef<HTMLAnchorElement>(null);
+
   const archive = () =>
-    lifecycle.mutate('archive', { onSettled: () => setConfirmingArchive(false) });
+    lifecycle.mutate('archive', {
+      onSettled: () => {
+        // El diálogo devuelve el foco al botón Archive, que desaparece al archivar.
+        // Hay que cerrarlo antes: mientras está abierto, nada afuera puede recibir foco.
+        flushSync(() => setConfirmingArchive(false));
+        link.current?.focus();
+      },
+    });
 
   return (
     <li className={styles.item}>
       <div className={styles.summary}>
         <div className={styles.title}>
           <h2>
-            <Link to={workflowPath(workspace.id, workflow.id)}>{name}</Link>
+            <Link ref={link} to={workflowPath(workspace.id, workflow.id)}>
+              {name}
+            </Link>
           </h2>
           <StatusBadge status={status} />
         </div>
@@ -51,35 +64,24 @@ export function WorkflowItem({ workspace, workflow }: WorkflowItemProps) {
         >
           Executions
         </Link>
-        {canEdit && status === 'ACTIVE' && (
-          <button
-            type="button"
-            aria-label={`Pause ${name}`}
-            disabled={lifecycle.isPending}
-            onClick={() => lifecycle.mutate('pause')}
+        {/* Un solo botón para las dos acciones: así conserva el foco al cambiar de estado. */}
+        {canEdit && (status === 'ACTIVE' || status === 'PAUSED') && (
+          <ActionButton
+            aria-label={`${status === 'ACTIVE' ? 'Pause' : 'Resume'} ${name}`}
+            unavailable={lifecycle.isPending}
+            onClick={() => lifecycle.mutate(status === 'ACTIVE' ? 'pause' : 'resume')}
           >
-            Pause
-          </button>
-        )}
-        {canEdit && status === 'PAUSED' && (
-          <button
-            type="button"
-            aria-label={`Resume ${name}`}
-            disabled={lifecycle.isPending}
-            onClick={() => lifecycle.mutate('resume')}
-          >
-            Resume
-          </button>
+            {status === 'ACTIVE' ? 'Pause' : 'Resume'}
+          </ActionButton>
         )}
         {canArchiveWorkflows(workspace.role) && status !== 'ARCHIVED' && (
-          <button
-            type="button"
+          <ActionButton
             aria-label={`Archive ${name}`}
-            disabled={lifecycle.isPending}
+            unavailable={lifecycle.isPending}
             onClick={() => setConfirmingArchive(true)}
           >
             Archive
-          </button>
+          </ActionButton>
         )}
       </div>
       {confirmingArchive && (
@@ -93,14 +95,9 @@ export function WorkflowItem({ workspace, workflow }: WorkflowItemProps) {
               <button type="button" onClick={() => setConfirmingArchive(false)}>
                 Cancel
               </button>
-              <button
-                type="button"
-                className="danger"
-                disabled={lifecycle.isPending}
-                onClick={archive}
-              >
+              <ActionButton className="danger" unavailable={lifecycle.isPending} onClick={archive}>
                 {lifecycle.isPending ? 'Archiving…' : 'Archive'}
-              </button>
+              </ActionButton>
             </div>
           </div>
         </Dialog>

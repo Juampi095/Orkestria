@@ -43,7 +43,7 @@ export function HttpForm({ config, onChange }: HttpFormProps) {
         Do not put passwords, tokens or keys in the URL or the headers: they would be stored in
         plain text.
       </p>
-      <h4>Headers</h4>
+      <h3>Headers</h3>
       <NamedExpressionsField
         itemLabel="header"
         namePrefix="X-Header-"

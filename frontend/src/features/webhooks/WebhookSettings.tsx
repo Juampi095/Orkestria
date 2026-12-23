@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { apiUrl } from '../../api/client';
 import { ApiError } from '../../api/errors';
+import { ActionButton } from '../../components/ActionButton';
 import { CopyField } from '../../components/CopyField';
 import { Dialog } from '../../components/Dialog';
 import { formatDateTime } from '../../lib/time';
@@ -56,13 +57,12 @@ function Settings({ workflowId, readOnly }: WebhookSettingsProps) {
         <p>It needs a URL and a secret so another system can start this workflow.</p>
       )}
       {!readOnly && (
-        <button
-          type="button"
-          disabled={rotate.isPending}
+        <ActionButton
+          unavailable={rotate.isPending}
           onClick={() => (webhook ? setConfirming(true) : createSecret())}
         >
           {webhook ? 'Replace secret' : 'Create webhook'}
-        </button>
+        </ActionButton>
       )}
       {rotate.error && (
         <p role="alert" className="error">
@@ -80,14 +80,13 @@ function Settings({ workflowId, readOnly }: WebhookSettingsProps) {
               <button type="button" onClick={() => setConfirming(false)}>
                 Cancel
               </button>
-              <button
-                type="button"
+              <ActionButton
                 className="danger"
-                disabled={rotate.isPending}
+                unavailable={rotate.isPending}
                 onClick={createSecret}
               >
                 {rotate.isPending ? 'Replacing…' : 'Replace secret'}
-              </button>
+              </ActionButton>
             </div>
           </div>
         </Dialog>

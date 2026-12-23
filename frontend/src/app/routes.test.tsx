@@ -2,6 +2,7 @@ import { act, fireEvent, screen, waitFor } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
 import { endSession, getSession, startSession } from '../api/session';
 import { errorResponse, stubApi as stubHandlers } from '../test/fakeApi';
+import { version, workflow } from '../test/fixtures';
 import { inMinutes, renderApp, signIn } from '../test/renderApp';
 
 const LOGIN = 'POST /api/v1/auth/login';
@@ -70,7 +71,9 @@ describe('signing in', () => {
     submitLogin();
 
     expect((await screen.findByRole('alert')).textContent).toMatch(message);
-    expect(screen.getByRole<HTMLButtonElement>('button', { name: 'Sign in' }).disabled).toBe(false);
+    expect(screen.getByRole('button', { name: 'Sign in' }).getAttribute('aria-disabled')).toBe(
+      'false',
+    );
   });
 
   it('reports that the server cannot be reached', async () => {
@@ -230,4 +233,38 @@ it('shows a page for unknown URLs', async () => {
   vi.spyOn(console, 'warn').mockImplementation(() => {});
   renderApp('/nope');
   await screen.findByRole('heading', { name: 'Page not found' });
+});
+
+describe('keyboard focus', () => {
+  it('moves to the new page when following a link to it', async () => {
+    signIn();
+    const detail = { workflow: workflow(), latest_version: version(), published_version: null };
+    stubApi({
+      [ME]: () => me(),
+      'GET /api/v1/workflows': () => Response.json({ items: [workflow()], next_cursor: null }),
+      'GET /api/v1/workflows/wf-1': () => Response.json(detail),
+      'GET /api/v1/executions': () => Response.json({ items: [], next_cursor: null }),
+    });
+    renderApp('/w/ws-1');
+    const link = await screen.findByRole('link', { name: 'Executions of Lead intake' });
+
+    link.focus();
+    fireEvent.click(link);
+
+    await screen.findByRole('heading', { name: 'Executions' });
+    expect(document.activeElement).toBe(screen.getByRole('main'));
+  });
+
+  it('stays in the workspace selector when switching with it', async () => {
+    signIn();
+    stubApi({ [ME]: () => me(twoWorkspaces) });
+    const router = renderApp('/w/ws-1');
+    const selector = await screen.findByLabelText('Workspace');
+
+    selector.focus();
+    fireEvent.change(selector, { target: { value: 'ws-2' } });
+
+    await waitFor(() => expect(router.state.location.pathname).toBe('/w/ws-2'));
+    expect(document.activeElement).toBe(selector);
+  });
 });

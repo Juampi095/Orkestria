@@ -1,5 +1,7 @@
+import { useRef } from 'react';
 import { Link, useParams } from 'react-router';
 import { ApiError, isNotFound } from '../../api/errors';
+import { ActionButton } from '../../components/ActionButton';
 import { ErrorNotice } from '../../components/ErrorNotice';
 import { formatDateTime, formatDuration, formatTime } from '../../lib/time';
 import { NODE_CATALOG, type NodeType } from '../workflow-editor/nodeCatalog';
@@ -75,6 +77,7 @@ export function ExecutionPage() {
 function Heading({ execution }: { execution: Execution }) {
   const workspace = useWorkspace();
   const cancel = useCancelExecution(workspace.id, execution.id);
+  const status = useRef<HTMLParagraphElement>(null);
   const canCancel =
     canEditWorkflows(workspace.role) &&
     (execution.status === 'QUEUED' || execution.status === 'RUNNING');
@@ -82,7 +85,7 @@ function Heading({ execution }: { execution: Execution }) {
     <>
       <div className={styles.heading}>
         <h1>Execution</h1>
-        <p role="status">
+        <p ref={status} role="status" tabIndex={-1}>
           <ExecutionStatusBadge status={execution.status} />
         </p>
         <div className="actions">
@@ -90,9 +93,16 @@ function Heading({ execution }: { execution: Execution }) {
             All executions
           </Link>
           {canCancel && (
-            <button type="button" disabled={cancel.isPending} onClick={() => cancel.mutate()}>
+            <ActionButton
+              unavailable={cancel.isPending}
+              onClick={() => {
+                cancel.mutate();
+                // Este botón desaparece al cancelar: el foco pasa a lo que va a cambiar.
+                status.current?.focus();
+              }}
+            >
               {cancel.isPending ? 'Cancelling…' : 'Cancel execution'}
-            </button>
+            </ActionButton>
           )}
         </div>
       </div>

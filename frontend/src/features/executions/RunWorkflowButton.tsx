@@ -1,6 +1,7 @@
 import { useId, useState, type SubmitEvent } from 'react';
 import { useNavigate } from 'react-router';
 import { ApiError, NETWORK_ERROR } from '../../api/errors';
+import { ActionButton } from '../../components/ActionButton';
 import { Dialog } from '../../components/Dialog';
 import { parseJson } from '../../lib/json';
 import { canEditWorkflows } from '../workflows/permissions';
@@ -106,9 +107,9 @@ function RunDialog({ workspaceId, workflow, versionNumber, onClose }: RunDialogP
           <button type="button" onClick={onClose}>
             Cancel
           </button>
-          <button type="submit" className="primary" disabled={start.isPending}>
+          <ActionButton type="submit" className="primary" unavailable={start.isPending}>
             {start.isPending ? 'Starting…' : 'Run'}
-          </button>
+          </ActionButton>
         </div>
       </form>
     </Dialog>
