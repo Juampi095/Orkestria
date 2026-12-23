@@ -106,7 +106,7 @@ The public demo will use fictional data, fixed sample workflows, controlled endp
 
 ## Local development
 
-> The backend exposes authentication, workflow authoring (create, version, publish, pause, resume, archive) and execution (manual runs, webhooks, history, cancellation) over HTTP. Workflows can use the manual and webhook triggers, `data.transform`, `logic.condition` and `action.http`; the visual editor is in progress (Milestone 3), the AI nodes and MCP come in Milestone 4, and the frontend is still an empty shell.
+> The backend exposes authentication, workflow authoring (create, version, publish, pause, resume, archive) and execution (manual runs, webhooks, history, cancellation) over HTTP. Workflows can use the manual and webhook triggers, `data.transform`, `logic.condition` and `action.http`; the visual editor is in progress (Milestone 3), the AI nodes and MCP come in Milestone 4, and the frontend can only sign in and choose a workspace so far.
 
 ### Prerequisites
 
@@ -131,7 +131,8 @@ Frontend:
 
 ```bash
 make frontend-install
-make frontend-dev           # http://localhost:5173
+make db-bootstrap EMAIL=ana@example.com WORKSPACE=Acme   # an account to sign in with
+make frontend-dev           # http://localhost:5173; forwards /api to the API on API_PORT (default 8080)
 ```
 
 Run the API outside Docker (PostgreSQL still from Compose):
@@ -147,11 +148,12 @@ make backend-run
 | Command | Purpose |
 |---|---|
 | `make help` | List all commands |
-| `make check` | Run every CI check locally (Go format, vet, golangci-lint, tests, build; frontend format, lint, typecheck, tests, build; OpenAPI lint) |
+| `make check` | Run every CI check locally (Go format, vet, golangci-lint, tests, build; frontend format, lint, typecheck, tests, build; OpenAPI lint and generated types) |
 | `make backend-test` | Go unit tests (integration tests skip without a database) |
 | `make backend-test-integration` | Go tests including PostgreSQL integration, using `DATABASE_URL` from `.env` |
 | `make frontend-test` | Frontend tests with Vitest |
 | `make openapi-lint` | Validate `docs/api/openapi.yaml` with Redocly (`redocly.yaml`; exceptions in `.redocly.lint-ignore.yaml`) |
+| `make openapi-types` | Regenerate the frontend's API types (`frontend/src/api/schema.gen.ts`) after changing the contract; CI fails if they are out of date |
 | `make db-migrate` / `make db-rollback` / `make db-status` | Apply pending migrations / roll back the last one / list their state (uses `DATABASE_URL`) |
 | `make db-bootstrap EMAIL=... WORKSPACE=...` | Create an owner account with its workspace; prompts for the password (uses `DATABASE_URL`) |
 
@@ -306,7 +308,7 @@ Schema changes are versioned SQL files in `backend/internal/adapters/postgres/mi
 
 ## Current implementation milestones
 
-See the [Architecture Specification](docs/architecture/architecture-spec.md#15-implementation-order) for the complete milestone plan. Milestones 0 (repository foundation) and 1 (domain and workflow authoring) are complete. Milestone 1.5 (authentication and the workflow API, see [ADR-011](docs/architecture/decisions/ADR-011-defer-authentication-from-m1.md)) is complete. Milestone 2 (execution engine: durable queue, worker, manual and webhook triggers, transform and condition nodes, execution history and cancellation, see [ADR-014](docs/architecture/decisions/ADR-014-durable-execution-queue-and-webhooks.md)) is complete. Milestone 3 (HTTP integration and the visual editor) is in progress: the SSRF-safe `action.http` node is implemented; the React editor and execution views are next.
+See the [Architecture Specification](docs/architecture/architecture-spec.md#15-implementation-order) for the complete milestone plan. Milestones 0 (repository foundation) and 1 (domain and workflow authoring) are complete. Milestone 1.5 (authentication and the workflow API, see [ADR-011](docs/architecture/decisions/ADR-011-defer-authentication-from-m1.md)) is complete. Milestone 2 (execution engine: durable queue, worker, manual and webhook triggers, transform and condition nodes, execution history and cancellation, see [ADR-014](docs/architecture/decisions/ADR-014-durable-execution-queue-and-webhooks.md)) is complete. Milestone 3 (HTTP integration and the visual editor) is in progress: the SSRF-safe `action.http` node is implemented; the frontend has sign-in and workspace selection, and the dashboard, editor and execution views are next.
 
 ## License
 
