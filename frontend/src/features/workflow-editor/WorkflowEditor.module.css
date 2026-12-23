@@ -1,0 +1,87 @@
+.toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-3);
+  margin-bottom: var(--space-4);
+}
+
+.toolbar > :global(.actions) {
+  margin-left: auto;
+}
+
+.message {
+  display: grid;
+  gap: var(--space-2);
+  justify-items: start;
+  margin-bottom: var(--space-4);
+  padding: var(--space-4);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius);
+  background: var(--color-surface);
+}
+
+/* Con muchos problemas, el lienzo tiene que seguir a la vista. */
+.message ul {
+  display: grid;
+  overflow: auto;
+  width: 100%;
+  max-height: 10rem;
+  gap: var(--space-2);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.workspace {
+  display: flex;
+  gap: var(--space-4);
+  height: max(28rem, calc(100dvh - 13rem));
+}
+
+.palette {
+  display: flex;
+  flex: 0 0 11rem;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+
+.canvas {
+  flex: 1;
+  min-width: 0;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius);
+  background: var(--color-surface);
+}
+
+/* El padding global de los botones no deja lugar para el icono. */
+.canvas :global(.react-flow__controls-button) {
+  padding: 0.25rem;
+  border-radius: 0;
+}
+
+.panel {
+  flex: 0 0 22rem;
+  overflow: auto;
+}
+
+@media (width < 60rem) {
+  .workspace {
+    flex-direction: column;
+    height: auto;
+  }
+
+  .palette {
+    flex: none;
+    flex-flow: row wrap;
+  }
+
+  .canvas {
+    flex: none;
+    height: 60dvh;
+  }
+
+  .panel {
+    flex: none;
+  }
+}

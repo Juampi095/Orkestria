@@ -1,10 +1,15 @@
-// Placeholder del Milestone 0: confirma que el pipeline de React compila y renderiza.
-// El dashboard y el editor de workflows llegan en el Milestone 3.
+import { QueryClientProvider } from '@tanstack/react-query';
+import { createBrowserRouter, RouterProvider } from 'react-router';
+import { createQueryClient } from './queryClient';
+import { routes } from './routes';
+
+const queryClient = createQueryClient();
+const router = createBrowserRouter(routes);
+
 export function App() {
   return (
-    <main>
-      <h1>Orkestria</h1>
-      <p>Repository foundation. The user interface is not implemented yet.</p>
-    </main>
+    <QueryClientProvider client={queryClient}>
+      <RouterProvider router={router} />
+    </QueryClientProvider>
   );
 }

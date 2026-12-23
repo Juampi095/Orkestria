@@ -14,7 +14,7 @@ GO_TEST_FLAGS ?=
 	backend-run backend-fmt backend-fmt-check backend-vet backend-lint backend-test backend-test-integration backend-build \
 	db-migrate db-rollback db-status db-bootstrap \
 	frontend-install frontend-dev frontend-lint frontend-format-check frontend-typecheck frontend-test frontend-build \
-	openapi-lint \
+	openapi-lint openapi-types openapi-types-check \
 	check
 
 help: ## Lista los comandos disponibles
@@ -104,4 +104,15 @@ REDOCLY_VERSION := 2.98.0
 openapi-lint: ## Valida docs/api/openapi.yaml con Redocly (config en redocly.yaml; requiere Node)
 	npx --yes @redocly/cli@$(REDOCLY_VERSION) lint docs/api/openapi.yaml
 
-check: backend-fmt-check backend-vet backend-lint backend-test backend-build frontend-format-check frontend-lint frontend-typecheck frontend-test frontend-build openapi-lint ## Todos los checks de CI
+# Con npx y no como devDependency: su peer es TypeScript 5 y el front usa 6.
+# Corre desde frontend/ a propósito: en la raíz tomaría redocly.yaml y aplicaría
+# sus reglas estrictas sin las excepciones; de eso ya se ocupa openapi-lint.
+OPENAPI_TYPES := cd frontend && npx --yes openapi-typescript@7.13.0 ../docs/api/openapi.yaml -o src/api/schema.gen.ts --empty-objects-unknown
+
+openapi-types: ## Genera los tipos TypeScript del contrato (frontend/src/api/schema.gen.ts)
+	$(OPENAPI_TYPES)
+
+openapi-types-check: ## Falla si los tipos generados no coinciden con docs/api/openapi.yaml
+	$(OPENAPI_TYPES) --check
+
+check: backend-fmt-check backend-vet backend-lint backend-test backend-build frontend-format-check frontend-lint frontend-typecheck frontend-test frontend-build openapi-lint openapi-types-check ## Todos los checks de CI

@@ -48,7 +48,16 @@ Backend — monolito modular con límites hexagonales. Layout actual y direcció
 
 Crear un paquete solo cuando tenga código real; nada de carpetas vacías ni interfaces sin consumidor. Las interfaces se definen en el paquete que las consume.
 
-Frontend — layout objetivo en spec §13 (`src/app`, `features/*`, `components`, `lib`, `api`, `types`). Igual que en backend: carpetas cuando haya código. Separar el estado visual de React Flow del schema del backend (mapping explícito).
+Frontend — layout objetivo en spec §13 (`src/app`, `features/*`, `components`, `lib`, `api`, `types`). Igual que en backend: carpetas cuando haya código. Separar el estado visual de React Flow del schema del backend (mapping explícito). Hoy:
+
+- `src/api` — acceso al API: `schema.gen.ts` (generado con `make openapi-types`, no se edita; CI falla si no coincide con el contrato), `client.ts` (openapi-fetch; agrega el token, cierra la sesión ante un 401 del token vigente; `unwrap` devuelve los datos o lanza `ApiError`), `errors.ts` y `session.ts` (token en `sessionStorage`).
+- `src/app` — rutas, `QueryClient` y estilos globales con los tokens de diseño (`global.css`); los estilos propios de cada componente van en CSS Modules.
+- `src/features/auth` — login, guarda de rutas y renovación del token. `src/features/workspaces` — layout y workspace activo, que sale de la URL (`/w/:workspaceId`) y las pantallas leen con `useWorkspace`.
+- `src/features/workflows` — dashboard: lista paginada, crear, pausar, reanudar y archivar. `permissions.ts` solo decide qué botones se muestran; los permisos los aplica el API.
+- `src/features/workflow-editor` — editor (se descarga aparte, con la ruta). `graph.ts` es puro: convierte entre la definición del API y el grafo de React Flow, y tiene las reglas de conexión y edición. El grafo es estado local; `queries.ts` guarda la versión y publica; `problems.ts` ubica los errores 422 en su nodo. `nodeCatalog.ts` replica `nodeSpecs` del backend: un tipo de nodo nuevo va en los dos. `config/` tiene los formularios: `configs.ts` y `expression.ts` leen la config guardada y devuelven `null` si no la entienden completa (se muestra sin editar, para no borrar nada). `draft.ts` guarda los cambios sin guardar en `sessionStorage` y los recupera si venció la sesión.
+- `src/lib/json.ts` — JSON sin perder precisión en números grandes; las respuestas con JSON escrito por usuarios se leen con `unwrapExact`.
+- `src/components` — piezas compartidas (`Dialog` sobre `<dialog>` nativo, `ErrorNotice`).
+- Datos del servidor en TanStack Query, no en estado propio. Tests por comportamiento, con `src/test/fakeApi.ts` en lugar de `fetch`. En desarrollo Vite reenvía `/api` (sin CORS hasta M5).
 
 ## Comandos
 
