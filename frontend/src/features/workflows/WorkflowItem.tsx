@@ -2,8 +2,9 @@ import { useState } from 'react';
 import { Link } from 'react-router';
 import { ApiError } from '../../api/errors';
 import { Dialog } from '../../components/Dialog';
+import { formatDateTime } from '../../lib/time';
 import type { Workspace } from '../workspaces/useWorkspace';
-import { workflowPath } from '../workspaces/workspacePath';
+import { executionsPath, workflowPath } from '../workspaces/workspacePath';
 import { canArchiveWorkflows, canEditWorkflows } from './permissions';
 import { useWorkflowLifecycle, type Workflow } from './queries';
 import { StatusBadge } from './StatusBadge';
@@ -43,6 +44,13 @@ export function WorkflowItem({ workspace, workflow }: WorkflowItemProps) {
         )}
       </div>
       <div className="actions">
+        <Link
+          to={executionsPath(workspace.id, workflow.id)}
+          className="button"
+          aria-label={`Executions of ${name}`}
+        >
+          Executions
+        </Link>
         {canEdit && status === 'ACTIVE' && (
           <button
             type="button"
@@ -99,10 +107,6 @@ export function WorkflowItem({ workspace, workflow }: WorkflowItemProps) {
       )}
     </li>
   );
-}
-
-function formatDateTime(value: string): string {
-  return new Date(value).toLocaleString('en', { dateStyle: 'medium', timeStyle: 'short' });
 }
 
 function lifecycleErrorMessage(error: Error): string {

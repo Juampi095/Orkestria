@@ -49,6 +49,7 @@ a {
 }
 
 button,
+.button,
 input,
 select,
 textarea {
@@ -62,6 +63,11 @@ textarea {
 
 button {
   cursor: pointer;
+}
+
+/* Un link que se ve como los botones de al lado. */
+.button {
+  text-decoration: none;
 }
 
 button:disabled {

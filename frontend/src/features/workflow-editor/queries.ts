@@ -1,33 +1,13 @@
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { api, unwrap, unwrapExact } from '../../api/client';
-import type { components, operations } from '../../api/schema.gen';
-import { workflowsKey, workspaceHeader } from '../workflows/queries';
+import {
+  workflowKey,
+  workflowsKey,
+  workspaceHeader,
+  type Version,
+  type WorkflowDetail,
+} from '../workflows/queries';
 import type { Definition } from './graph';
-
-export type Version = components['schemas']['Version'];
-type WorkflowDetail = operations['getWorkflow']['responses'][200]['content']['application/json'];
-
-const workflowKey = (workspaceId: string, workflowId: string) => [
-  ...workflowsKey(workspaceId),
-  workflowId,
-];
-
-export function useWorkflow(workspaceId: string, workflowId: string) {
-  return useQuery({
-    queryKey: workflowKey(workspaceId, workflowId),
-    // Al combinar respuestas, TanStack Query copia los objetos, y un JSON.rawJSON
-    // (número grande) copiado deja de serializarse como número.
-    structuralSharing: false,
-    queryFn: ({ signal }) =>
-      unwrapExact<WorkflowDetail>(
-        api.GET('/api/v1/workflows/{workflowId}', {
-          parseAs: 'text',
-          params: { header: workspaceHeader(workspaceId), path: { workflowId } },
-          signal,
-        }),
-      ),
-  });
-}
 
 interface Submission {
   definition: Definition;

@@ -1,12 +1,15 @@
 import '@xyflow/react/style.css';
 import { Background, Controls, ReactFlow, type ReactFlowInstance } from '@xyflow/react';
 import { useState, type KeyboardEvent } from 'react';
+import { Link } from 'react-router';
 import { ApiError } from '../../api/errors';
 import { isSameJson } from '../../lib/json';
 import { canEditWorkflows } from '../workflows/permissions';
-import type { Workflow } from '../workflows/queries';
+import { RunWorkflowButton } from '../executions/RunWorkflowButton';
+import type { Version, Workflow } from '../workflows/queries';
 import { StatusBadge } from '../workflows/StatusBadge';
 import { useWorkspace } from '../workspaces/useWorkspace';
+import { executionsPath } from '../workspaces/workspacePath';
 import { readDraft, removeDraft, useStoredDraft } from './draft';
 import {
   addNode,
@@ -27,7 +30,7 @@ import type { NodeType } from './nodeCatalog';
 import { NodePalette } from './NodePalette';
 import { NodePanel } from './NodePanel';
 import { locateProblems } from './problems';
-import { useSubmitDefinition, type Version } from './queries';
+import { useSubmitDefinition } from './queries';
 import { UnsavedChangesGuard } from './UnsavedChangesGuard';
 import styles from './WorkflowEditor.module.css';
 import { WorkflowNode } from './WorkflowNode';
@@ -126,25 +129,35 @@ export function WorkflowEditor({
         <p role="status" className="muted">
           {versionSummary(saved, publishedVersion, isDirty)}
         </p>
-        {!readOnly && (
-          <div className="actions">
-            <button
-              type="button"
-              disabled={!isDirty || submission.isPending}
-              onClick={() => submit(false)}
-            >
-              Save
-            </button>
-            <button
-              type="button"
-              className="primary"
-              disabled={isPublished || submission.isPending}
-              onClick={() => submit(true)}
-            >
-              {isDirty ? 'Save and publish' : 'Publish'}
-            </button>
-          </div>
-        )}
+        <div className="actions">
+          <Link to={executionsPath(workspace.id, workflow.id)} className="button">
+            Executions
+          </Link>
+          <RunWorkflowButton
+            workflow={workflow}
+            publishedVersion={publishedVersion}
+            disabled={isDirty || submission.isPending}
+          />
+          {!readOnly && (
+            <>
+              <button
+                type="button"
+                disabled={!isDirty || submission.isPending}
+                onClick={() => submit(false)}
+              >
+                Save
+              </button>
+              <button
+                type="button"
+                className="primary"
+                disabled={isPublished || submission.isPending}
+                onClick={() => submit(true)}
+              >
+                {isDirty ? 'Save and publish' : 'Publish'}
+              </button>
+            </>
+          )}
+        </div>
       </div>
 
       {readOnly && isDirty && (

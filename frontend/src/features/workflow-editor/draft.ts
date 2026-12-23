@@ -1,7 +1,7 @@
 import { useEffect } from 'react';
 import { parseJson } from '../../lib/json';
 import type { Definition } from './graph';
-import type { Version } from './queries';
+import type { Version } from '../workflows/queries';
 
 /** Unsaved changes of a workflow, kept in the tab in case the session ends or the page reloads. */
 export interface Draft {
