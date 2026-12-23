@@ -3,7 +3,7 @@ import { useBeforeUnload, useBlocker } from 'react-router';
 import { Dialog } from '../../components/Dialog';
 
 /** Mounted while there are unsaved changes: asks before leaving the page. */
-export function UnsavedChangesGuard() {
+export function UnsavedChangesGuard({ onDiscard }: { onDiscard: () => void }) {
   const blocker = useBlocker(
     ({ currentLocation, nextLocation }) => currentLocation.pathname !== nextLocation.pathname,
   );
@@ -19,7 +19,14 @@ export function UnsavedChangesGuard() {
           <button type="button" onClick={() => blocker.reset()}>
             Keep editing
           </button>
-          <button type="button" className="danger" onClick={() => blocker.proceed()}>
+          <button
+            type="button"
+            className="danger"
+            onClick={() => {
+              onDiscard();
+              blocker.proceed();
+            }}
+          >
             Leave
           </button>
         </div>

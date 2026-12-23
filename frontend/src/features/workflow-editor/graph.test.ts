@@ -3,7 +3,7 @@ import {
   addNode,
   canConnect,
   connect,
-  isSameDefinition,
+  openBranches,
   removeNode,
   toDefinition,
   toGraph,
@@ -56,20 +56,6 @@ describe('definition mapping', () => {
     const { nodes } = toGraph({ ...definition, nodes: bare });
     const places = nodes.map(({ position }) => `${position.x},${position.y}`);
     expect(new Set(places).size).toBe(nodes.length);
-  });
-
-  it('ignores key order when comparing, but not values or array order', () => {
-    const withConfig = (config: Record<string, unknown>): Definition => ({
-      schema_version: '1.0',
-      nodes: [{ id: 'n', type: 'action.http', config }],
-    });
-    const base = withConfig({ url: 'u', headers: { a: 1, b: [1, 2] } });
-    expect(isSameDefinition(base, withConfig({ headers: { b: [1, 2], a: 1 }, url: 'u' }))).toBe(
-      true,
-    );
-    expect(isSameDefinition(base, withConfig({ headers: { b: [2, 1], a: 1 }, url: 'u' }))).toBe(
-      false,
-    );
   });
 });
 
@@ -127,5 +113,12 @@ describe('editing', () => {
     const graph = removeNode(toGraph(definition), 'c');
     expect(graph.nodes.map(({ id }) => id)).toEqual(['t', 'a', 'b']);
     expect(graph.edges).toEqual([]);
+  });
+});
+
+describe('open branches', () => {
+  it('reports only the branches of a condition without a next node', () => {
+    const { nodes, edges } = toGraph(definition);
+    expect(nodes.map((n) => openBranches(n, edges))).toEqual([[], ['false'], [], []]);
   });
 });

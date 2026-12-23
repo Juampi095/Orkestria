@@ -61,19 +61,8 @@
 }
 
 .panel {
-  flex: 0 0 18rem;
+  flex: 0 0 22rem;
   overflow: auto;
-}
-
-.panel h3,
-.panel pre {
-  margin: 0;
-  font-size: 1rem;
-}
-
-.panel pre {
-  overflow: auto;
-  font-size: 0.875rem;
 }
 
 @media (width < 60rem) {

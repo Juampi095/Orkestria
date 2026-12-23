@@ -1,4 +1,5 @@
 import createClient, { type Middleware } from 'openapi-fetch';
+import { parseJson } from '../lib/json';
 import { ApiError, errorFromResponse, NETWORK_ERROR } from './errors';
 import type { paths } from './schema.gen';
 import { endSession, getSession } from './session';
@@ -28,6 +29,16 @@ export const api = createClient<paths>({
   fetch: (request) => globalThis.fetch(request),
 });
 api.use(authentication);
+
+/**
+ * Like unwrap, for answers with JSON written by users: keeps numbers of any size.
+ * The call has to use `parseAs: 'text'`; T is its response in the contract.
+ */
+export async function unwrapExact<T>(
+  call: Promise<{ data?: string; error?: unknown; response: Response }>,
+): Promise<T> {
+  return parseJson(await unwrap(call)) as T;
+}
 
 /** Returns the data of an API call, or throws an ApiError. */
 export async function unwrap<T>(

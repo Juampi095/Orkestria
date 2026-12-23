@@ -1,5 +1,8 @@
-import { canConnect, disconnect, type EditorNode, type Graph } from './graph';
+import { ConfigForm } from './config/ConfigForm';
+import { ReferenceContext, type ReferenceSource } from './config/ReferenceContext';
+import { ancestors, canConnect, disconnect, type EditorNode, type Graph } from './graph';
 import { NODE_CATALOG } from './nodeCatalog';
+import { outputPaths } from './outputs';
 
 interface NodePanelProps {
   node: EditorNode;
@@ -7,12 +10,21 @@ interface NodePanelProps {
   readOnly: boolean;
   /** `target` null disconnects the port. */
   onConnect: (port: string, target: string | null) => void;
+  onConfigChange: (config: Record<string, unknown>) => void;
   onDelete: () => void;
 }
 
 /** Details of the selected node. Also connects it without dragging, for keyboard and touch. */
-export function NodePanel({ node, graph, readOnly, onConnect, onDelete }: NodePanelProps) {
-  const { label, ports } = NODE_CATALOG[node.data.nodeType];
+export function NodePanel({
+  node,
+  graph,
+  readOnly,
+  onConnect,
+  onConfigChange,
+  onDelete,
+}: NodePanelProps) {
+  const { nodeType, config } = node.data;
+  const { label, ports } = NODE_CATALOG[nodeType];
   return (
     <div className="form">
       <div>
@@ -21,6 +33,14 @@ export function NodePanel({ node, graph, readOnly, onConnect, onDelete }: NodePa
           Id: <code>{node.id}</code>
         </p>
       </div>
+      <ReferenceContext value={referenceSources(graph, node.id)}>
+        <ConfigForm
+          nodeType={nodeType}
+          config={config}
+          readOnly={readOnly}
+          onChange={onConfigChange}
+        />
+      </ReferenceContext>
       {ports.map((port) => (
         <label key={port} className="field">
           {port === 'next' ? 'Then go to' : `If ${port}, go to`}
@@ -38,10 +58,6 @@ export function NodePanel({ node, graph, readOnly, onConnect, onDelete }: NodePa
           </select>
         </label>
       ))}
-      <div>
-        <h3>Configuration</h3>
-        <pre>{JSON.stringify(node.data.config, null, 2)}</pre>
-      </div>
       {!readOnly && (
         <button type="button" onClick={onDelete}>
           Delete node
@@ -49,6 +65,15 @@ export function NodePanel({ node, graph, readOnly, onConnect, onDelete }: NodePa
       )}
     </div>
   );
+}
+
+function referenceSources(graph: Graph, nodeId: string): ReferenceSource[] {
+  return ancestors(nodeId, graph.edges).flatMap((id) => {
+    const source = graph.nodes.find((node) => node.id === id);
+    if (!source) return [];
+    const { nodeType, config } = source.data;
+    return { nodeId: id, nodeType, paths: outputPaths(nodeType, config) };
+  });
 }
 
 function targetOf(graph: Graph, source: string, port: string): string {

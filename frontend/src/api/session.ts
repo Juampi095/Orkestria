@@ -60,6 +60,8 @@ export function startSession(session: Session) {
 }
 
 export function endSession(reason: 'expired' | 'signed_out') {
+  // Los borradores del editor también viven ahí: si la sesión venció, se conservan.
+  if (reason === 'signed_out') sessionStorage.clear();
   setState({ session: null, ended: reason });
 }
 

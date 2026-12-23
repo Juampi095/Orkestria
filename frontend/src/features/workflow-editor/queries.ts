@@ -1,10 +1,11 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { api, unwrap } from '../../api/client';
-import type { components } from '../../api/schema.gen';
+import { api, unwrap, unwrapExact } from '../../api/client';
+import type { components, operations } from '../../api/schema.gen';
 import { workflowsKey, workspaceHeader } from '../workflows/queries';
 import type { Definition } from './graph';
 
 export type Version = components['schemas']['Version'];
+type WorkflowDetail = operations['getWorkflow']['responses'][200]['content']['application/json'];
 
 const workflowKey = (workspaceId: string, workflowId: string) => [
   ...workflowsKey(workspaceId),
@@ -15,8 +16,9 @@ export function useWorkflow(workspaceId: string, workflowId: string) {
   return useQuery({
     queryKey: workflowKey(workspaceId, workflowId),
     queryFn: ({ signal }) =>
-      unwrap(
+      unwrapExact<WorkflowDetail>(
         api.GET('/api/v1/workflows/{workflowId}', {
+          parseAs: 'text',
           params: { header: workspaceHeader(workspaceId), path: { workflowId } },
           signal,
         }),
@@ -43,8 +45,12 @@ export function useSubmitDefinition(
     mutationFn: async ({ definition, savedVersionId, publish }: Submission) => {
       let versionId = savedVersionId;
       if (versionId === null) {
-        const version = await unwrap(
-          api.POST('/api/v1/workflows/{workflowId}/versions', { params, body: { definition } }),
+        const version = await unwrapExact<Version>(
+          api.POST('/api/v1/workflows/{workflowId}/versions', {
+            params,
+            body: { definition },
+            parseAs: 'text',
+          }),
         );
         // Antes de publicar: si eso falla, la versión igual quedó guardada.
         onSaved(version);

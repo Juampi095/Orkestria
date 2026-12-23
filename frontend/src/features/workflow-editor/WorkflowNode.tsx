@@ -11,6 +11,11 @@ export function WorkflowNode({ id, data, selected }: NodeProps<EditorNode>) {
       <strong>{label}</strong>
       <span className="muted">{id}</span>
       {data.hasProblems && <span className="error">Needs attention</span>}
+      {data.openBranches?.map((port) => (
+        <span key={port} className="muted">
+          Ends if {port}
+        </span>
+      ))}
       {ports.map((port, index) => (
         <Handle
           key={port}

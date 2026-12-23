@@ -2,18 +2,21 @@ import '@xyflow/react/style.css';
 import { Background, Controls, ReactFlow, type ReactFlowInstance } from '@xyflow/react';
 import { useState } from 'react';
 import { ApiError } from '../../api/errors';
+import { isSameJson } from '../../lib/json';
 import { canEditWorkflows } from '../workflows/permissions';
 import type { Workflow } from '../workflows/queries';
 import { StatusBadge } from '../workflows/StatusBadge';
 import { useWorkspace } from '../workspaces/useWorkspace';
+import { readDraft, removeDraft, useStoredDraft } from './draft';
 import {
   addNode,
   canConnect,
   connect,
   disconnect,
-  isSameDefinition,
+  openBranches,
   removeNode,
   selectNode,
+  setConfig,
   toDefinition,
   toGraph,
   type EditorEdge,
@@ -32,6 +35,7 @@ import { WorkflowNode } from './WorkflowNode';
 const nodeTypes = { workflow: WorkflowNode };
 
 interface WorkflowEditorProps {
+  userId: string;
   workflow: Workflow;
   latestVersion: Version;
   publishedVersion: Version | null;
@@ -41,16 +45,30 @@ interface WorkflowEditorProps {
  * The graph is local state, loaded once: a background refetch must not replace
  * what the user is editing.
  */
-export function WorkflowEditor({ workflow, latestVersion, publishedVersion }: WorkflowEditorProps) {
+export function WorkflowEditor({
+  userId,
+  workflow,
+  latestVersion,
+  publishedVersion,
+}: WorkflowEditorProps) {
   const workspace = useWorkspace();
-  const [graph, setGraph] = useState(() => toGraph(latestVersion.definition));
-  const [saved, setSaved] = useState(latestVersion);
-  const [canvas, setCanvas] = useState<ReactFlowInstance<EditorNode, EditorEdge>>();
-  const submission = useSubmitDefinition(workspace.id, workflow.id, setSaved);
-
   const readOnly = workflow.status === 'ARCHIVED' || !canEditWorkflows(workspace.role);
+  const [recovered, setRecovered] = useState(() =>
+    readOnly ? null : readDraft(workflow.id, userId),
+  );
+  const [graph, setGraph] = useState(() =>
+    toGraph(recovered?.definition ?? latestVersion.definition),
+  );
+  const [saved, setSaved] = useState(recovered?.base ?? latestVersion);
+  const [canvas, setCanvas] = useState<ReactFlowInstance<EditorNode, EditorEdge>>();
+  const submission = useSubmitDefinition(workspace.id, workflow.id, (version) => {
+    setSaved(version);
+    setRecovered(null);
+  });
+
   const definition = toDefinition(graph);
-  const isDirty = !isSameDefinition(definition, toDefinition(toGraph(saved.definition)));
+  const isDirty = !isSameJson(definition, toDefinition(toGraph(saved.definition)));
+  useStoredDraft(workflow.id, isDirty && !readOnly ? { userId, base: saved, definition } : null);
   const isPublished = !isDirty && publishedVersion?.id === saved.id;
   const newerVersion = latestVersion.version_number > saved.version_number ? latestVersion : null;
 
@@ -58,18 +76,24 @@ export function WorkflowEditor({ workflow, latestVersion, publishedVersion }: Wo
     ? locateProblems(submission.error, submission.variables.definition)
     : [];
   const invalidNodes = new Set(problems.map(({ nodeId }) => nodeId));
-  const nodes = graph.nodes.map((node) =>
-    invalidNodes.has(node.id) ? { ...node, data: { ...node.data, hasProblems: true } } : node,
-  );
+  const nodes = graph.nodes.map((node) => ({
+    ...node,
+    data: {
+      ...node.data,
+      hasProblems: invalidNodes.has(node.id),
+      openBranches: openBranches(node, graph.edges),
+    },
+  }));
   const selected = graph.nodes.filter((node) => node.selected);
   const [selectedNode] = selected;
 
   const submit = (publish: boolean) =>
     submission.mutate({ definition, savedVersionId: isDirty ? null : saved.id, publish });
 
-  const loadNewerVersion = (version: Version) => {
+  const load = (version: Version) => {
     setGraph(toGraph(version.definition));
     setSaved(version);
+    setRecovered(null);
     submission.reset();
   };
 
@@ -84,7 +108,7 @@ export function WorkflowEditor({ workflow, latestVersion, publishedVersion }: Wo
   return (
     <>
       <title>{`${workflow.name} · Orkestria`}</title>
-      {isDirty && !readOnly && <UnsavedChangesGuard />}
+      {isDirty && !readOnly && <UnsavedChangesGuard onDiscard={() => removeDraft(workflow.id)} />}
       <div className={styles.toolbar}>
         <h1>{workflow.name}</h1>
         <StatusBadge status={workflow.status} />
@@ -112,13 +136,21 @@ export function WorkflowEditor({ workflow, latestVersion, publishedVersion }: Wo
         )}
       </div>
 
+      {recovered && isDirty && (
+        <div role="alert" className={styles.message}>
+          <p>Your unsaved changes were recovered.</p>
+          <button type="button" onClick={() => load(latestVersion)}>
+            Discard them
+          </button>
+        </div>
+      )}
       {newerVersion && !submission.isPending && (
         <div role="alert" className={styles.message}>
           <p>
             Version {newerVersion.version_number} was saved after the one you are viewing.
             {!readOnly && ' If you save, yours becomes the latest, without those changes.'}
           </p>
-          <button type="button" onClick={() => loadNewerVersion(newerVersion)}>
+          <button type="button" onClick={() => load(newerVersion)}>
             {isDirty ? 'Discard my changes and load it' : 'Load it'}
           </button>
         </div>
@@ -128,7 +160,7 @@ export function WorkflowEditor({ workflow, latestVersion, publishedVersion }: Wo
           <p className="error">{submissionErrorMessage(submission.error)}</p>
           {problems.length > 0 && (
             <ul>
-              {problems.map(({ nodeId, message }, index) => (
+              {problems.map(({ nodeId, field, message }, index) => (
                 <li key={index}>
                   {nodeId !== null && graph.nodes.some(({ id }) => id === nodeId) && (
                     <button
@@ -138,6 +170,7 @@ export function WorkflowEditor({ workflow, latestVersion, publishedVersion }: Wo
                       {nodeId}
                     </button>
                   )}{' '}
+                  {field && <code>{field}: </code>}
                   {message}
                 </li>
               ))}
@@ -185,6 +218,9 @@ export function WorkflowEditor({ workflow, latestVersion, publishedVersion }: Wo
                   if (target === null) return freed;
                   return connect(freed, { source: selectedNode.id, sourceHandle: port, target });
                 })
+              }
+              onConfigChange={(config) =>
+                setGraph((current) => setConfig(current, selectedNode.id, config))
               }
               onDelete={() => setGraph((current) => removeNode(current, selectedNode.id))}
             />

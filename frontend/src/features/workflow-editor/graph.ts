@@ -8,8 +8,9 @@ export type EditorNode = Node<
   {
     nodeType: NodeType;
     config: Record<string, unknown>;
-    /** Only for display; never part of the definition. */
+    // Solo para mostrar: nunca forman parte de la definición.
     hasProblems?: boolean;
+    openBranches?: string[];
   },
   'workflow'
 >;
@@ -68,16 +69,6 @@ export function toDefinition({ nodes, edges }: Graph): Definition {
   };
 }
 
-/** Ignores the order of object keys: PostgreSQL does not keep it (jsonb). */
-export function isSameDefinition(a: Definition, b: Definition): boolean {
-  return JSON.stringify(a, sortKeys) === JSON.stringify(b, sortKeys);
-}
-
-function sortKeys(_key: string, value: unknown): unknown {
-  if (typeof value !== 'object' || value === null || Array.isArray(value)) return value;
-  return Object.fromEntries(Object.entries(value).sort(([a], [b]) => (a < b ? -1 : 1)));
-}
-
 function createEdge(id: string, { source, sourceHandle, target }: Link): EditorEdge {
   const port = sourceHandle ?? 'next';
   return { id, source, sourceHandle: port, target, label: port === 'next' ? undefined : port };
@@ -126,6 +117,18 @@ export function canConnect({ source, sourceHandle, target }: Link, { nodes, edge
   return source !== target && !ancestors(source, edges).includes(target);
 }
 
+/**
+ * Branches of a condition that lead nowhere. It is valid (the workflow just ends
+ * there, spec §17), but often an oversight.
+ */
+export function openBranches({ id, data }: EditorNode, edges: EditorEdge[]): string[] {
+  const { ports } = NODE_CATALOG[data.nodeType];
+  if (ports.length < 2) return [];
+  return ports.filter(
+    (port) => !edges.some((edge) => edge.source === id && edge.sourceHandle === port),
+  );
+}
+
 // --- Operaciones de edición ---
 
 export function connect(graph: Graph, link: Link): Graph {
@@ -141,6 +144,15 @@ export function disconnect(graph: Graph, source: string, port: string): Graph {
   return {
     ...graph,
     edges: graph.edges.filter((edge) => edge.source !== source || edge.sourceHandle !== port),
+  };
+}
+
+export function setConfig(graph: Graph, nodeId: string, config: Record<string, unknown>): Graph {
+  return {
+    ...graph,
+    nodes: graph.nodes.map((node) =>
+      node.id === nodeId ? { ...node, data: { ...node.data, config } } : node,
+    ),
   };
 }
 
@@ -169,7 +181,7 @@ export function addNode(graph: Graph, nodeType: NodeType): Graph {
     id,
     type: 'workflow',
     position: anchor ? freePosition(anchor.position, graph.nodes) : { x: 0, y: 0 },
-    data: { nodeType, config: {} },
+    data: { nodeType, config: NODE_CATALOG[nodeType].initialConfig },
   };
   return selectNode({ ...graph, nodes: [...graph.nodes, node] }, id);
 }

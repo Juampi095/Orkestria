@@ -1,6 +1,7 @@
 import { Link, useParams } from 'react-router';
 import { ApiError } from '../../api/errors';
 import { ErrorNotice } from '../../components/ErrorNotice';
+import { useCurrentUser } from '../auth/queries';
 import { useWorkspace } from '../workspaces/useWorkspace';
 import { workspacePath } from '../workspaces/workspacePath';
 import { useWorkflow } from './queries';
@@ -10,11 +11,14 @@ export function WorkflowEditorPage() {
   const workspace = useWorkspace();
   const { workflowId = '' } = useParams();
   const { data, error, refetch } = useWorkflow(workspace.id, workflowId);
+  // AppLayout no muestra ninguna página hasta tenerlo.
+  const user = useCurrentUser().data?.user;
 
-  if (data) {
+  if (data && user) {
     return (
       <WorkflowEditor
         key={data.workflow.id}
+        userId={user.id}
         workflow={data.workflow}
         latestVersion={data.latest_version}
         publishedVersion={data.published_version}

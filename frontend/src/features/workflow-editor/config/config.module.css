@@ -1,0 +1,52 @@
+.form,
+.expression,
+.item {
+  display: grid;
+  gap: var(--space-2);
+  min-width: 0;
+  margin: 0;
+}
+
+.form {
+  gap: var(--space-3);
+  padding: 0;
+  border: 0;
+}
+
+.form > legend {
+  margin-bottom: var(--space-2);
+  font-weight: 700;
+}
+
+.expression {
+  padding: var(--space-2) var(--space-3) var(--space-3);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius);
+}
+
+.expression input,
+.expression select,
+.expression textarea,
+.item > input {
+  width: 100%;
+  min-width: 0;
+}
+
+.expression .expression {
+  padding: var(--space-2);
+}
+
+.item {
+  padding-bottom: var(--space-3);
+  border-bottom: 1px solid var(--color-border);
+}
+
+.form h4 {
+  margin: 0;
+}
+
+.form pre {
+  overflow: auto;
+  margin: 0;
+  font-size: 0.875rem;
+}
