@@ -99,7 +99,7 @@ frontend-build: ## Build de producción
 
 # Versión exacta, como golangci-lint: una release nueva puede traer reglas
 # nuevas y romper el CI sin que haya cambiado el contrato.
-REDOCLY_VERSION := 2.91.0
+REDOCLY_VERSION := 2.98.0
 
 openapi-lint: ## Valida docs/api/openapi.yaml con Redocly (config en redocly.yaml; requiere Node)
 	npx --yes @redocly/cli@$(REDOCLY_VERSION) lint docs/api/openapi.yaml
