@@ -150,6 +150,52 @@ describe('running a workflow', () => {
     await screen.findByText(message);
   });
 
+  it('keeps the reason on screen when the workflow can no longer run', async () => {
+    let state: Workflow['status'] = 'ACTIVE';
+    const { calls } = open('owner', HISTORY_PATH, {
+      [WORKFLOW]: (request) => workflowHandler('trigger.manual', state)[WORKFLOW]!(request),
+      [LIST]: () => items([]),
+      [START]: () => {
+        state = 'PAUSED';
+        return errorResponse(409, 'workflow_not_active');
+      },
+    });
+    fireEvent.click(await screen.findByRole('button', { name: 'Run' }));
+    const dialog = within(screen.getByRole('dialog'));
+    fireEvent.click(dialog.getByRole('button', { name: 'Run' }));
+
+    await screen.findByText('Paused');
+    expect(countCalls(calls, '/api/v1/workflows/wf-1')).toBe(2);
+    expect(dialog.getByText('This workflow is no longer active.')).toBeDefined();
+
+    fireEvent.click(dialog.getByRole('button', { name: 'Cancel' }));
+    expect(screen.queryByRole('button', { name: 'Run' })).toBeNull();
+    expect(document.activeElement).toBe(screen.getByRole('main'));
+  });
+
+  it('starts only once, and stays open until it knows the result', async () => {
+    const { handlers } = fakeExecution(execution());
+    let respond: (response: Response) => void = () => {};
+    const { calls, router } = open('owner', HISTORY_PATH, {
+      ...handlers,
+      [LIST]: () => items([]),
+      [START]: () => new Promise((resolve) => (respond = resolve)),
+    });
+    fireEvent.click(await screen.findByRole('button', { name: 'Run' }));
+    const dialog = within(screen.getByRole('dialog'));
+    fireEvent.click(dialog.getByRole('button', { name: 'Run' }));
+
+    fireEvent.click(await dialog.findByRole('button', { name: 'Starting…' }));
+    fireEvent.click(dialog.getByRole('button', { name: 'Cancel' }));
+    fireEvent(screen.getByRole('dialog'), new Event('cancel', { cancelable: true }));
+    expect(screen.getByRole('dialog')).toBeDefined();
+    respond(Response.json({ execution_id: 'ex-1' }, { status: 202 }));
+
+    await status('Succeeded');
+    expect(router.state.location.pathname).toBe(EXECUTION_PATH);
+    expect(countCalls(calls, '/api/v1/workflows/wf-1/executions')).toBe(1);
+  });
+
   it.each([
     ['viewer', 'trigger.manual', 'ACTIVE'],
     ['owner', 'trigger.webhook', 'ACTIVE'],
@@ -200,6 +246,32 @@ describe('execution history', () => {
     const before = countCalls(calls, '/api/v1/executions');
     await act(() => vi.advanceTimersByTimeAsync(10_000));
     expect(countCalls(calls, '/api/v1/executions')).toBe(before);
+  });
+});
+
+describe('execution history without polling', () => {
+  it('shows new executions on refresh', async () => {
+    let list = [execution()];
+    open('viewer', HISTORY_PATH, { ...workflowHandler(), [LIST]: () => items(list) });
+    await screen.findByText('Succeeded', { selector: 'span' });
+
+    list = [execution({ id: 'ex-2', status: 'FAILED' }), ...list];
+    fireEvent.click(button('Refresh'));
+
+    await screen.findByText('Failed', { selector: 'span' });
+  });
+
+  it('keeps the keyboard focus on the page when retrying', async () => {
+    let respond = () => errorResponse(403, 'forbidden');
+    open('viewer', HISTORY_PATH, { ...workflowHandler(), [LIST]: () => respond() });
+    const retry = await screen.findByRole('button', { name: 'Try again' });
+
+    respond = () => items([]);
+    retry.focus();
+    fireEvent.click(retry);
+
+    await screen.findByText('No executions yet');
+    expect(document.activeElement).toBe(screen.getByRole('main'));
   });
 });
 

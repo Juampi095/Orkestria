@@ -113,6 +113,7 @@ export function WorkflowEditor({
 
   const deleteSelected = (event: KeyboardEvent) => {
     if (event.key !== 'Backspace' && event.key !== 'Delete') return;
+    if (![...graph.nodes, ...graph.edges].some((element) => element.selected)) return;
     setGraph(removeSelected);
     canvasElement.current?.focus();
   };

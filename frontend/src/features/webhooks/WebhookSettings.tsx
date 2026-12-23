@@ -4,6 +4,7 @@ import { ApiError } from '../../api/errors';
 import { ActionButton } from '../../components/ActionButton';
 import { CopyField } from '../../components/CopyField';
 import { Dialog } from '../../components/Dialog';
+import { focusMain } from '../../lib/focus';
 import { formatDateTime } from '../../lib/time';
 import { canEditWorkflows } from '../workflows/permissions';
 import { useWorkspace } from '../workspaces/useWorkspace';
@@ -33,7 +34,13 @@ function Settings({ workflowId, readOnly }: WebhookSettingsProps) {
     return error ? (
       <div role="alert" className="form">
         <p className="error">Could not load the webhook.</p>
-        <button type="button" onClick={() => void refetch()}>
+        <button
+          type="button"
+          onClick={() => {
+            void refetch();
+            focusMain();
+          }}
+        >
           Try again
         </button>
       </div>
@@ -43,13 +50,17 @@ function Settings({ workflowId, readOnly }: WebhookSettingsProps) {
   }
 
   const createSecret = () => rotate.mutate(undefined, { onSettled: () => setConfirming(false) });
+  const cancelReplace = () => {
+    if (!rotate.isPending) setConfirming(false);
+  };
   return (
     <div className="form">
       {webhook ? (
         <>
           <CopyField label="Webhook URL" value={apiUrl(webhook.path)} />
           <p className="muted">
-            Secret created <time>{formatDateTime(webhook.updated_at)}</time>
+            Secret created{' '}
+            <time dateTime={webhook.updated_at}>{formatDateTime(webhook.updated_at)}</time>
             {!webhook.enabled && ' · disabled'}
           </p>
         </>
@@ -69,17 +80,23 @@ function Settings({ workflowId, readOnly }: WebhookSettingsProps) {
           {rotateErrorMessage(rotate.error)}
         </p>
       )}
+      {/* Bloquea la página: con otro nodo elegido, este panel se va y el secreto se perdería. */}
+      {rotate.isPending && !confirming && (
+        <Dialog title="Creating the webhook" onCancel={() => {}}>
+          <p role="status">Its secret will appear here…</p>
+        </Dialog>
+      )}
       {confirming && (
-        <Dialog title="Replace the secret?" onCancel={() => setConfirming(false)}>
+        <Dialog title="Replace the secret?" onCancel={cancelReplace}>
           <div className="form">
             <p>
               The current secret stops working at once: calls that use it are rejected until you
               update the sender. The URL does not change.
             </p>
             <div className="actions">
-              <button type="button" onClick={() => setConfirming(false)}>
+              <ActionButton unavailable={rotate.isPending} onClick={cancelReplace}>
                 Cancel
-              </button>
+              </ActionButton>
               <ActionButton
                 className="danger"
                 unavailable={rotate.isPending}

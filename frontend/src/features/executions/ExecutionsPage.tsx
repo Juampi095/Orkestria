@@ -1,3 +1,4 @@
+import { useState } from 'react';
 import { Link, useParams, useSearchParams } from 'react-router';
 import { ActionButton } from '../../components/ActionButton';
 import { ErrorNotice } from '../../components/ErrorNotice';
@@ -25,7 +26,7 @@ const STATUSES: ExecutionStatus[] = [
 export function ExecutionsPage() {
   const workspace = useWorkspace();
   const { workflowId = '' } = useParams();
-  // En la URL: volver desde una ejecución conserva el filtro.
+  // En la URL: el Atrás del navegador conserva el filtro.
   const [search, setSearch] = useSearchParams();
   const status = STATUSES.find((candidate) => candidate === search.get('status'));
   const { data, error, refetch } = useWorkflow(workspace.id, workflowId);
@@ -76,13 +77,20 @@ function ExecutionList({ workflowId, status }: ExecutionListProps) {
     data,
     error,
     refetch,
-    isFetching,
     hasNextPage,
     fetchNextPage,
     isFetchingNextPage,
     isFetchNextPageError,
     isRefetchError,
   } = useExecutions(workspace.id, workflowId, status);
+
+  // Aparte de isFetching, que también cuenta el polling: bloquearía los botones cada 2 s.
+  const [isRefreshing, setIsRefreshing] = useState(false);
+  const refresh = async () => {
+    setIsRefreshing(true);
+    await refetch();
+    setIsRefreshing(false);
+  };
 
   if (!data) {
     return error ? (
@@ -120,13 +128,16 @@ function ExecutionList({ workflowId, status }: ExecutionListProps) {
       )}
       <div className="actions">
         {/* Las que llegan por webhook no avisan: con todo terminado, no hay polling. */}
-        <ActionButton unavailable={isFetching} onClick={() => void refetch()}>
+        <ActionButton
+          unavailable={isRefreshing || isFetchingNextPage}
+          onClick={() => void refresh()}
+        >
           Refresh
         </ActionButton>
         {/* Sigue ahí después de la última página: si desapareciera, se perdería el foco. */}
         {(hasNextPage || data.pages.length > 1) && (
           <ActionButton
-            unavailable={!hasNextPage || isFetching}
+            unavailable={!hasNextPage || isRefreshing || isFetchingNextPage}
             onClick={() => void fetchNextPage()}
           >
             {isFetchingNextPage ? 'Loading…' : hasNextPage ? 'Load more' : 'No more executions'}

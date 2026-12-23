@@ -1,8 +1,10 @@
 import { useId, useState, type SubmitEvent } from 'react';
+import { flushSync } from 'react-dom';
 import { useNavigate } from 'react-router';
 import { ApiError, NETWORK_ERROR } from '../../api/errors';
 import { ActionButton } from '../../components/ActionButton';
 import { Dialog } from '../../components/Dialog';
+import { focusMain } from '../../lib/focus';
 import { parseJson } from '../../lib/json';
 import { canEditWorkflows } from '../workflows/permissions';
 import type { Version, Workflow } from '../workflows/queries';
@@ -27,8 +29,15 @@ export function RunWorkflowButton({
   const isManual = publishedVersion?.definition.nodes?.some(
     ({ type }) => type === 'trigger.manual',
   );
-  if (!publishedVersion || !isManual) return null;
-  if (!canEditWorkflows(workspace.role) || workflow.status !== 'ACTIVE') return null;
+  const canRun = isManual && canEditWorkflows(workspace.role) && workflow.status === 'ACTIVE';
+  // Con el diálogo abierto sigue: si dejó de poder ejecutarse, ahí se explica por qué.
+  if (!publishedVersion || (!canRun && !open)) return null;
+
+  const close = () => {
+    flushSync(() => setOpen(false));
+    // El foco vuelve a este botón, salvo que ya no esté.
+    if (!canRun) focusMain();
+  };
 
   return (
     <>
@@ -45,7 +54,7 @@ export function RunWorkflowButton({
           workspaceId={workspace.id}
           workflow={workflow}
           versionNumber={publishedVersion.version_number}
-          onClose={() => setOpen(false)}
+          onClose={close}
         />
       )}
     </>
@@ -64,6 +73,10 @@ function RunDialog({ workspaceId, workflow, versionNumber, onClose }: RunDialogP
   const start = useStartExecution(workspaceId, workflow.id);
   const [isInvalid, setIsInvalid] = useState(false);
   const errorId = useId();
+  // Cerrarlo no detendría el pedido: la ejecución arrancaría sin que se note.
+  const cancel = () => {
+    if (!start.isPending) onClose();
+  };
 
   const submit = (event: SubmitEvent<HTMLFormElement>) => {
     event.preventDefault();
@@ -80,7 +93,7 @@ function RunDialog({ workspaceId, workflow, versionNumber, onClose }: RunDialogP
   };
 
   return (
-    <Dialog title={`Run ${workflow.name}`} onCancel={onClose}>
+    <Dialog title={`Run ${workflow.name}`} onCancel={cancel}>
       <form className="form" onSubmit={submit}>
         <p>Runs version {versionNumber}, the published one.</p>
         <label className="field">
@@ -104,9 +117,9 @@ function RunDialog({ workspaceId, workflow, versionNumber, onClose }: RunDialogP
           </p>
         )}
         <div className="actions">
-          <button type="button" onClick={onClose}>
+          <ActionButton unavailable={start.isPending} onClick={cancel}>
             Cancel
-          </button>
+          </ActionButton>
           <ActionButton type="submit" className="primary" unavailable={start.isPending}>
             {start.isPending ? 'Starting…' : 'Run'}
           </ActionButton>
@@ -125,8 +138,8 @@ function startErrorMessage(error: Error): string {
     if (error.code === 'body_too_large') return 'The payload is too large: the limit is 256 KiB.';
     if (error.status === 403) return 'Your role in this workspace does not allow this.';
     // El pedido pudo llegar aunque la respuesta no: repetirlo a ciegas duplicaría la ejecución.
-    if (error.code === NETWORK_ERROR) {
-      return 'Could not reach the server. It may have started anyway: check the executions before trying again.';
+    if (error.code === NETWORK_ERROR || error.status === 502 || error.status === 504) {
+      return 'The server did not answer. It may have started anyway: check the executions before trying again.';
     }
   }
   return error.message;

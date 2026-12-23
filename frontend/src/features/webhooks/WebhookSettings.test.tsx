@@ -68,6 +68,23 @@ describe('webhook settings', () => {
     expect((await url()).value).toBe(`${window.location.origin}/api/v1/hooks/abc`);
   });
 
+  it('blocks the page while it is created, so the secret cannot be missed', async () => {
+    let respond: (response: Response) => void = () => {};
+    await openTrigger('editor', {
+      [GET]: () => errorResponse(404, 'webhook_not_found'),
+      [ROTATE]: () => new Promise((resolve) => (respond = resolve)),
+    });
+    fireEvent.click(await screen.findByRole('button', { name: 'Create webhook' }));
+
+    const waiting = await screen.findByRole('dialog', { name: 'Creating the webhook' });
+    fireEvent(waiting, new Event('cancel', { cancelable: true }));
+    expect(screen.getByRole('dialog', { name: 'Creating the webhook' })).toBeDefined();
+
+    respond(Response.json({ ...webhook, secret: 's3cret' }));
+    await screen.findByDisplayValue('s3cret');
+    expect(screen.getAllByRole('dialog')).toHaveLength(1);
+  });
+
   it('asks before replacing the secret', async () => {
     const calls = await openTrigger('owner', {
       [GET]: () => Response.json(webhook),

@@ -45,7 +45,9 @@ export function useRotateWebhook(workspaceId: string, workflowId: string) {
       ),
     // El secreto no se guarda en la caché: al cerrar el diálogo no queda copia.
     gcTime: 0,
-    onSettled: () =>
-      queryClient.invalidateQueries({ queryKey: webhookKey(workspaceId, workflowId) }),
+    // Sin esperarla: el secreto tiene que verse apenas llega.
+    onSettled: () => {
+      void queryClient.invalidateQueries({ queryKey: webhookKey(workspaceId, workflowId) });
+    },
   });
 }

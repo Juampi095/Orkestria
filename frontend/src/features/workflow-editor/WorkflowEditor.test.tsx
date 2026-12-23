@@ -634,6 +634,18 @@ describe('regressions', () => {
     expect(document.activeElement).toBe(graphRegion());
   });
 
+  it('leaves the focus on a node when there is nothing selected to delete', async () => {
+    const { handlers } = fakeWorkflow();
+    openWorkspaceAs('editor', PATH, handlers);
+    await summary('Version 1 · never published');
+    const node = screen.getByText('trigger_1').closest<HTMLElement>('.react-flow__node')!;
+
+    node.focus();
+    fireEvent.keyDown(node, { key: 'Backspace', code: 'Backspace' });
+
+    expect(document.activeElement).toBe(node);
+  });
+
   it('does not save twice while the first save is on its way', async () => {
     const { handlers } = fakeWorkflow();
     const { calls } = openWorkspaceAs('editor', PATH, handlers);
