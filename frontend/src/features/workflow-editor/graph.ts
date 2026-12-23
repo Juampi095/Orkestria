@@ -156,6 +156,14 @@ export function setConfig(graph: Graph, nodeId: string, config: Record<string, u
   };
 }
 
+/** Removes what is selected, nodes and edges. */
+export function removeSelected(graph: Graph): Graph {
+  const withoutNodes = graph.nodes
+    .filter(({ selected }) => selected)
+    .reduce((current, { id }) => removeNode(current, id), graph);
+  return { ...withoutNodes, edges: withoutNodes.edges.filter(({ selected }) => !selected) };
+}
+
 export function removeNode(graph: Graph, nodeId: string): Graph {
   return {
     nodes: graph.nodes.filter(({ id }) => id !== nodeId),

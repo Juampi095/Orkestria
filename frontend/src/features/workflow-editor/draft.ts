@@ -29,10 +29,14 @@ export function removeDraft(workflowId: string) {
   sessionStorage.removeItem(storageKey(workflowId));
 }
 
-/** Keeps the stored draft in step with the editor; null when there is nothing unsaved. */
-export function useStoredDraft(workflowId: string, draft: Draft | null) {
+/**
+ * Keeps the stored draft in step with the editor; null when there is nothing unsaved.
+ * In read-only mode it is left as it was: the user may be able to edit again later.
+ */
+export function useStoredDraft(workflowId: string, draft: Draft | null, readOnly: boolean) {
   const serialized = draft && JSON.stringify(draft);
   useEffect(() => {
+    if (readOnly) return;
     if (serialized === null) {
       removeDraft(workflowId);
       return;
@@ -42,5 +46,5 @@ export function useStoredDraft(workflowId: string, draft: Draft | null) {
     } catch {
       // Sin espacio en el almacenamiento, se sigue editando sin copia.
     }
-  }, [workflowId, serialized]);
+  }, [workflowId, serialized, readOnly]);
 }

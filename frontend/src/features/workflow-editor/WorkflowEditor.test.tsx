@@ -5,7 +5,7 @@ import { endSession } from '../../api/session';
 import { parseJson } from '../../lib/json';
 import { errorResponse, type Handlers } from '../../test/fakeApi';
 import { openWorkspaceAs, version, workflow } from '../../test/fixtures';
-import { signIn } from '../../test/renderApp';
+import { inMinutes, signIn } from '../../test/renderApp';
 import type { Definition } from './graph';
 
 type Version = components['schemas']['Version'];
@@ -309,6 +309,7 @@ describe('node configuration', () => {
     const config = await savedConfig(state, 'http_1');
     expect(config).toMatchObject({ method: 'POST', url: 'https://api.example.com' });
     expect(Object.keys(config ?? {}).sort()).toEqual(['body', 'method', 'url']);
+    expect(JSON.stringify(config?.body)).toContain('{"id":12345678901234567890}');
   });
 
   it('does not change numbers a double cannot hold', async () => {
@@ -371,7 +372,7 @@ describe('recovering unsaved changes', () => {
       ...handlers,
       'GET /api/v1/workflows': () => Response.json({ items: [], next_cursor: null }),
       'POST /api/v1/auth/login': () =>
-        Response.json({ access_token: 't2', token_type: 'Bearer', expires_at: '2099-01-01' }),
+        Response.json({ access_token: 't2', token_type: 'Bearer', expires_at: inMinutes(30) }),
     });
     await summary('Version 1 · never published');
     add('Condition');
@@ -472,5 +473,142 @@ describe('access', () => {
   it('explains that a workflow does not exist', async () => {
     openWorkspaceAs('viewer', PATH, { [GET]: () => errorResponse(404, 'workflow_not_found') });
     await screen.findByRole('heading', { name: 'Workflow not found' });
+  });
+});
+
+describe('regressions', () => {
+  const LIST = 'GET /api/v1/workflows';
+  const emptyList = () => Response.json({ items: [], next_cursor: null });
+  const set = (element: HTMLElement, value: string) =>
+    fireEvent.change(element, { target: { value } });
+  const goToDashboard = async () => {
+    fireEvent.click(screen.getByRole('link', { name: 'Orkestria' }));
+    await screen.findByText('No workflows yet');
+  };
+  const refetchOnFocus = () => fireEvent(window, new Event('visibilitychange'));
+
+  it('keeps a big number exact after saving, leaving and saving again', async () => {
+    const big = (digits: string): Definition => ({
+      ...triggerOnly,
+      nodes: [
+        ...(triggerOnly.nodes ?? []),
+        {
+          id: 'n',
+          type: 'data.transform',
+          config: { fields: { a: { kind: 'literal', value: parseJson(digits) } } },
+          position: { x: 300, y: 0 },
+        },
+      ],
+    });
+    const { state, handlers } = fakeWorkflow(big('12345678901234567890'));
+    const { router } = openWorkspaceAs('editor', PATH, { ...handlers, [LIST]: emptyList });
+    await summary('Version 1 · never published');
+    fireEvent.click(screen.getByText('n'));
+    set(await panel().findByLabelText('Value'), '99999999999999999999');
+    fireEvent.click(button('Save'));
+    await summary('Version 2 · never published');
+    await waitFor(() => expect(button('Publish').disabled).toBe(false));
+
+    await goToDashboard();
+    await act(() => router.navigate(PATH));
+    await summary('Version 2 · never published');
+    add('Condition');
+    fireEvent.click(button('Save'));
+    await summary('Version 3 · never published');
+
+    expect(JSON.stringify(state.latest)).toContain('"value":99999999999999999999');
+  });
+
+  it('does not publish over a version it had not seen', async () => {
+    const { state, handlers } = fakeWorkflow();
+    openWorkspaceAs('editor', PATH, handlers);
+    await summary('Version 1 · never published');
+    add('Condition');
+    state.latest = version({ id: 'v-2', version_number: 2 });
+
+    fireEvent.click(button('Save and publish'));
+
+    await screen.findByText(/version 2 was saved while you were editing/i);
+    await summary('Version 3 · never published');
+    expect(state.published).toBeNull();
+    fireEvent.click(button('Publish'));
+    await summary('Version 3 · published');
+  });
+
+  it('deletes with the keyboard only from the canvas', async () => {
+    const { handlers } = fakeWorkflow();
+    openWorkspaceAs('editor', PATH, handlers);
+    await summary('Version 1 · never published');
+    add('Transform data');
+    const addField = panel().getByRole('button', { name: 'Add a field' });
+
+    fireEvent.keyDown(addField, { key: 'Backspace', code: 'Backspace' });
+    fireEvent.keyUp(addField, { key: 'Backspace', code: 'Backspace' });
+    // React Flow borra de forma asíncrona: hay que darle tiempo a equivocarse.
+    await act(() => new Promise((resolve) => setTimeout(resolve, 50)));
+    expect(panel().getByRole('heading', { name: 'Transform data' })).toBeDefined();
+
+    const node = screen.getByText('transform_1', { selector: 'span' });
+    fireEvent.keyDown(node, { key: 'Backspace', code: 'Backspace' });
+    await waitFor(() => expect(panel().queryByRole('heading')).toBeNull());
+  });
+
+  it('opens the version just saved when coming back before the refresh ends', async () => {
+    const { handlers } = fakeWorkflow();
+    let saved = false;
+    const { router } = openWorkspaceAs('editor', PATH, {
+      ...handlers,
+      [LIST]: emptyList,
+      [SAVE]: async (request) => {
+        const response = await handlers[SAVE]?.(request);
+        saved = true;
+        return response ?? Response.error();
+      },
+      [GET]: (request) =>
+        // Tras guardar, el refresco no llega nunca.
+        saved ? new Promise<Response>(() => {}) : (handlers[GET]?.(request) ?? Response.error()),
+    });
+    await summary('Version 1 · never published');
+    add('Condition');
+    fireEvent.click(button('Save'));
+    await summary('Version 2 · never published');
+
+    await goToDashboard();
+    await act(() => router.navigate(PATH));
+
+    await summary('Version 2 · never published');
+    screen.getByText('condition_1');
+  });
+
+  it('keeps the unsaved changes and says why when the workflow becomes read-only', async () => {
+    const { state, handlers } = fakeWorkflow();
+    openWorkspaceAs('editor', PATH, handlers);
+    await summary('Version 1 · never published');
+    add('Condition');
+
+    state.status = 'ARCHIVED';
+    refetchOnFocus();
+
+    await screen.findByText(/can no longer be saved/i);
+    expect(sessionStorage.getItem('orkestria.draft.wf-1')).toContain('condition_1');
+  });
+
+  it('keeps what is being typed in a field when another one is removed', async () => {
+    const { handlers } = fakeWorkflow();
+    openWorkspaceAs('editor', PATH, handlers);
+    await summary('Version 1 · never published');
+    add('Transform data');
+    const field = (name: string) =>
+      within(panel().getByRole('group', { name: `Value of ${name}` }));
+    fireEvent.click(panel().getByRole('button', { name: 'Add a field' }));
+    fireEvent.click(panel().getByRole('button', { name: 'Add a field' }));
+    set(field('field_1').getByLabelText('Type'), 'number');
+    set(field('field_1').getByLabelText('Value'), '1e');
+    set(field('field_2').getByLabelText('Type'), 'json');
+    set(field('field_2').getByLabelText('Value'), '{"a":');
+
+    fireEvent.click(panel().getByRole('button', { name: 'Remove field field_1' }));
+
+    expect(field('field_2').getByLabelText<HTMLInputElement>('Value').value).toBe('{"a":');
   });
 });

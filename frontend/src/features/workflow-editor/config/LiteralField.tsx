@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useId, useState } from 'react';
 import { isJsonNumber, parseJson } from '../../../lib/json';
 import type { Literal } from './expression';
 
@@ -24,6 +24,7 @@ export function LiteralField({ value, onChange }: LiteralFieldProps) {
     onChange(next);
   };
 
+  const errorId = useId();
   const { type, text } = draft;
   const isInvalid = !('value' in value);
   return (
@@ -56,6 +57,7 @@ export function LiteralField({ value, onChange }: LiteralFieldProps) {
           rows={4}
           value={text}
           aria-invalid={isInvalid}
+          aria-describedby={errorId}
           spellCheck={false}
           onChange={(event) => change(type, event.target.value)}
         />
@@ -65,11 +67,12 @@ export function LiteralField({ value, onChange }: LiteralFieldProps) {
           value={text}
           inputMode={type === 'number' ? 'decimal' : undefined}
           aria-invalid={isInvalid}
+          aria-describedby={errorId}
           onChange={(event) => change(type, event.target.value)}
         />
       )}
       {isInvalid && (
-        <p className="error">
+        <p id={errorId} className="error">
           {type === 'number' ? 'Enter a number, such as 10 or 2.5.' : 'Enter a valid JSON value.'}
         </p>
       )}

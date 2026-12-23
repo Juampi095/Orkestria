@@ -1,6 +1,6 @@
 import '@xyflow/react/style.css';
 import { Background, Controls, ReactFlow, type ReactFlowInstance } from '@xyflow/react';
-import { useState } from 'react';
+import { useState, type KeyboardEvent } from 'react';
 import { ApiError } from '../../api/errors';
 import { isSameJson } from '../../lib/json';
 import { canEditWorkflows } from '../workflows/permissions';
@@ -15,6 +15,7 @@ import {
   disconnect,
   openBranches,
   removeNode,
+  removeSelected,
   selectNode,
   setConfig,
   toDefinition,
@@ -68,7 +69,7 @@ export function WorkflowEditor({
 
   const definition = toDefinition(graph);
   const isDirty = !isSameJson(definition, toDefinition(toGraph(saved.definition)));
-  useStoredDraft(workflow.id, isDirty && !readOnly ? { userId, base: saved, definition } : null);
+  useStoredDraft(workflow.id, isDirty ? { userId, base: saved, definition } : null, readOnly);
   const isPublished = !isDirty && publishedVersion?.id === saved.id;
   const newerVersion = latestVersion.version_number > saved.version_number ? latestVersion : null;
 
@@ -88,13 +89,23 @@ export function WorkflowEditor({
   const [selectedNode] = selected;
 
   const submit = (publish: boolean) =>
-    submission.mutate({ definition, savedVersionId: isDirty ? null : saved.id, publish });
+    submission.mutate({
+      definition,
+      savedVersionId: isDirty ? null : saved.id,
+      latestKnown: Math.max(saved.version_number, latestVersion.version_number),
+      publish,
+    });
+  const unseenVersion = submission.data?.unseenVersion;
 
   const load = (version: Version) => {
     setGraph(toGraph(version.definition));
     setSaved(version);
     setRecovered(null);
     submission.reset();
+  };
+
+  const deleteSelected = (event: KeyboardEvent) => {
+    if (event.key === 'Backspace' || event.key === 'Delete') setGraph(removeSelected);
   };
 
   const add = (type: NodeType) => {
@@ -136,6 +147,26 @@ export function WorkflowEditor({
         )}
       </div>
 
+      {readOnly && isDirty && (
+        <div role="alert" className={styles.message}>
+          <p>
+            {workflow.status === 'ARCHIVED'
+              ? 'This workflow was archived, so your changes can no longer be saved.'
+              : 'Your role changed, so your changes can no longer be saved. They are kept in this tab in case you can edit again.'}
+          </p>
+        </div>
+      )}
+      {typeof unseenVersion === 'number' && (
+        <div role="alert" className={styles.message}>
+          <p>
+            Version {unseenVersion} was saved while you were editing. Yours was saved after it,
+            without those changes
+            {submission.variables?.publish
+              ? ', and was not published. Publish it if that is fine.'
+              : '.'}
+          </p>
+        </div>
+      )}
       {recovered && isDirty && (
         <div role="alert" className={styles.message}>
           <p>Your unsaved changes were recovered.</p>
@@ -181,7 +212,7 @@ export function WorkflowEditor({
 
       <div className={styles.workspace}>
         {!readOnly && <NodePalette nodes={graph.nodes} onAdd={add} />}
-        <div className={styles.canvas}>
+        <div className={styles.canvas} onKeyDown={readOnly ? undefined : deleteSelected}>
           <ReactFlow<EditorNode, EditorEdge>
             nodes={nodes}
             edges={graph.edges}
@@ -197,7 +228,8 @@ export function WorkflowEditor({
             isValidConnection={(connection) => canConnect(connection, graph)}
             nodesDraggable={!readOnly}
             nodesConnectable={!readOnly}
-            deleteKeyCode={readOnly ? null : ['Backspace', 'Delete']}
+            // Escucha en todo el documento: borraría el nodo aunque el foco esté en el panel.
+            deleteKeyCode={null}
             fitView
             fitViewOptions={{ maxZoom: 1 }}
           >

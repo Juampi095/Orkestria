@@ -21,26 +21,35 @@ export function NamedExpressionsField({
 }: NamedExpressionsFieldProps) {
   const entries = Object.entries(value);
   const names = Object.keys(value);
+  // Identidad de cada fila: con la posición, al quitar una las demás heredarían lo que
+  // se estaba escribiendo en ella; con el nombre, renombrar perdería el foco.
+  const [rows, setRows] = useState(() => ({
+    next: names.length,
+    ids: Object.fromEntries(names.map((name, index) => [name, index])),
+  }));
 
   const add = () => {
     let number = names.length + 1;
     while (names.includes(`${namePrefix}${number}`)) number++;
-    onChange({ ...value, [`${namePrefix}${number}`]: EMPTY_LITERAL });
+    const name = `${namePrefix}${number}`;
+    setRows(({ next, ids }) => ({ next: next + 1, ids: { ...ids, [name]: next } }));
+    onChange({ ...value, [name]: EMPTY_LITERAL });
   };
 
   return (
     <>
       {entries.map(([name, expression], index) => (
-        <div key={index} className={styles.item}>
+        <div key={rows.ids[name]} className={styles.item}>
           <NameInput
             // Otro nombre es otro input: descarta el texto que no se llegó a confirmar.
             key={name}
             label={`Name of ${itemLabel} ${index + 1}`}
             name={name}
             taken={names}
-            onRename={(next) =>
-              onChange(Object.fromEntries(entries.with(index, [next, expression])))
-            }
+            onRename={(next) => {
+              setRows(({ ids, ...rest }) => ({ ...rest, ids: { ...ids, [next]: ids[name] ?? 0 } }));
+              onChange(Object.fromEntries(entries.with(index, [next, expression])));
+            }}
           />
           <ExpressionField
             label={`Value of ${name}`}
