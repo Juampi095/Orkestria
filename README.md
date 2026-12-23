@@ -69,7 +69,8 @@ orkestria/
 │   ├── internal/adapters/worker/     # Execution worker runtime: job loops, lease reaper, graceful shutdown
 │   └── Dockerfile
 ├── frontend/                         # React + Vite + TypeScript app
-│   └── src/app/
+│   ├── public/                       # Static files (favicon)
+│   └── src/                          # app (routes, styles), api (client, generated types), features, components, lib
 ├── .github/
 │   ├── PULL_REQUEST_TEMPLATE.md
 │   ├── dependabot.yml                # Monthly grouped dependency updates

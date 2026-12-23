@@ -836,3 +836,15 @@ Decided while implementing the HTTP action and the user interface.
 - **Engine errors and `retry_policy`:** an `internal_error` or `lease_expired` uses the default 3 attempts, not the node's `retry_policy.max_attempts`, because the failure is not the node's. A `POST` with `max_attempts: 1` can therefore be sent again after one of them, for example if the result could not be saved after a `2xx`. This is the at-least-once delivery of §5.5, and the `Idempotency-Key` lets the server recognize the repeat.
 - **Logs:** the network cause of a failed request (the resolved address and why it was blocked, the DNS or TLS error) is logged as a warning with the execution and node ids, never stored in the history. The URL is not repeated in the log.
 - **Cancellation:** a running `action.http` is interrupted when its execution is cancelled (ADR-014).
+
+**User interface** (`frontend/src`)
+
+- **Active workspace:** it is part of the URL (`/w/{workspaceId}/...`), not stored state. A link or a refresh keeps it, and two tabs can work on different workspaces. The API still checks the membership on every request.
+- **Session:** the token is kept in `sessionStorage`, so it survives a refresh and ends with the tab. It is renewed 5 minutes before it expires, up to the 8-hour limit of ADR-013. A `401` for the current token ends the session and returns to the sign-in page. A script injected in the page could read the token: accepted for the MVP, where the app loads no third-party scripts.
+- **Unsaved changes:** the editor keeps them in `sessionStorage`, tied to the user and to the version they started from, and recovers them after a reload or an expired session. Signing out deletes them.
+- **Concurrent edits:** if someone else saved a version meanwhile, the editor warns and does not publish over it, but the save itself is accepted. Preventing it needs the base version in the save request, which the contract does not have.
+- **Roles:** the interface hides the actions a role cannot perform. This is only convenience; the API authorizes.
+- **Exact numbers:** JSON written by users (definitions, payloads, outputs) is read and sent back without going through a double, so a 20-digit id keeps every digit.
+- **Following an execution:** the history and the detail are polled every 2 seconds while something is unfinished, and not at all afterwards. New webhook executions appear on refresh. Streaming is not needed at this scale.
+- **Webhook secret:** it is shown once, in the dialog that creates or replaces it, and is never cached or stored.
+- **Accessibility:** the target is WCAG 2.2 AA, from 360 px wide. Everything can be done with the keyboard, including connecting nodes (from the panel of the selected node). Keyboard focus is never lost: a button that becomes unavailable under the focus uses `aria-disabled` (`ActionButton`), and what goes away hands the focus to something that stays.
