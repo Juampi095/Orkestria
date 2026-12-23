@@ -7,7 +7,7 @@ Orkestria is an AI-assisted business workflow automation platform for designing,
 
 It combines a visual workflow builder, a deterministic execution engine, execution history, and controlled AI capabilities. Users will be able to create workflows manually or generate a draft from natural-language instructions, validate it, and approve it before publication.
 
-> **Project status:** In development. The backend authors workflows and runs them (manually or through a webhook) on a durable PostgreSQL queue; the visual editor, HTTP and AI nodes and MCP come next. Features described in the product brief are planned unless explicitly marked as implemented.
+> **Project status:** In development. The backend authors workflows and runs them (manually or through a webhook) on a durable PostgreSQL queue, and the web app covers building, publishing and running them and following each execution; the AI nodes and MCP come next. Features described in the product brief are planned unless explicitly marked as implemented.
 
 ## Goals
 
@@ -69,7 +69,8 @@ orkestria/
 │   ├── internal/adapters/worker/     # Execution worker runtime: job loops, lease reaper, graceful shutdown
 │   └── Dockerfile
 ├── frontend/                         # React + Vite + TypeScript app
-│   └── src/app/
+│   ├── public/                       # Static files (favicon)
+│   └── src/                          # app (routes, styles), api (client, generated types), features, components, lib
 ├── .github/
 │   ├── PULL_REQUEST_TEMPLATE.md
 │   ├── dependabot.yml                # Monthly grouped dependency updates
@@ -106,7 +107,7 @@ The public demo will use fictional data, fixed sample workflows, controlled endp
 
 ## Local development
 
-> The backend exposes authentication, workflow authoring (create, version, publish, pause, resume, archive) and execution (manual runs, webhooks, history, cancellation) over HTTP. Workflows can use the manual and webhook triggers, `data.transform`, `logic.condition` and `action.http`; the visual editor is in progress (Milestone 3), the AI nodes and MCP come in Milestone 4, and the frontend covers sign-in, workspace selection, the workflow dashboard and the editor so far (execution views are next).
+> The backend exposes authentication, workflow authoring (create, version, publish, pause, resume, archive) and execution (manual runs, webhooks, history, cancellation) over HTTP. Workflows can use the manual and webhook triggers, `data.transform`, `logic.condition` and `action.http`; the AI nodes and MCP come in Milestone 4. The frontend covers sign-in, workspace selection, the workflow dashboard, the visual editor, webhook setup, manual runs and the execution history with its timeline.
 
 ### Prerequisites
 
@@ -308,7 +309,7 @@ Schema changes are versioned SQL files in `backend/internal/adapters/postgres/mi
 
 ## Current implementation milestones
 
-See the [Architecture Specification](docs/architecture/architecture-spec.md#15-implementation-order) for the complete milestone plan. Milestones 0 (repository foundation) and 1 (domain and workflow authoring) are complete. Milestone 1.5 (authentication and the workflow API, see [ADR-011](docs/architecture/decisions/ADR-011-defer-authentication-from-m1.md)) is complete. Milestone 2 (execution engine: durable queue, worker, manual and webhook triggers, transform and condition nodes, execution history and cancellation, see [ADR-014](docs/architecture/decisions/ADR-014-durable-execution-queue-and-webhooks.md)) is complete. Milestone 3 (HTTP integration and the visual editor) is in progress: the SSRF-safe `action.http` node is implemented; the frontend has sign-in, workspace selection, the workflow dashboard and the editor, and the execution views are next.
+See the [Architecture Specification](docs/architecture/architecture-spec.md#15-implementation-order) for the complete milestone plan. Milestones 0 (repository foundation) and 1 (domain and workflow authoring) are complete. Milestone 1.5 (authentication and the workflow API, see [ADR-011](docs/architecture/decisions/ADR-011-defer-authentication-from-m1.md)) is complete. Milestone 2 (execution engine: durable queue, worker, manual and webhook triggers, transform and condition nodes, execution history and cancellation, see [ADR-014](docs/architecture/decisions/ADR-014-durable-execution-queue-and-webhooks.md)) is complete. Milestone 3 (HTTP integration and the visual editor) is in progress: the SSRF-safe `action.http` node is implemented; the frontend covers authoring, running and following workflows, and its final review is pending.
 
 ## License
 

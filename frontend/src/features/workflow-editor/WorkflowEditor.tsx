@@ -1,12 +1,16 @@
 import '@xyflow/react/style.css';
 import { Background, Controls, ReactFlow, type ReactFlowInstance } from '@xyflow/react';
-import { useState, type KeyboardEvent } from 'react';
+import { useRef, useState, type KeyboardEvent } from 'react';
+import { Link } from 'react-router';
 import { ApiError } from '../../api/errors';
+import { ActionButton } from '../../components/ActionButton';
 import { isSameJson } from '../../lib/json';
 import { canEditWorkflows } from '../workflows/permissions';
-import type { Workflow } from '../workflows/queries';
+import { RunWorkflowButton } from '../executions/RunWorkflowButton';
+import type { Version, Workflow } from '../workflows/queries';
 import { StatusBadge } from '../workflows/StatusBadge';
 import { useWorkspace } from '../workspaces/useWorkspace';
+import { executionsPath } from '../workspaces/workspacePath';
 import { readDraft, removeDraft, useStoredDraft } from './draft';
 import {
   addNode,
@@ -27,7 +31,7 @@ import type { NodeType } from './nodeCatalog';
 import { NodePalette } from './NodePalette';
 import { NodePanel } from './NodePanel';
 import { locateProblems } from './problems';
-import { useSubmitDefinition, type Version } from './queries';
+import { useSubmitDefinition } from './queries';
 import { UnsavedChangesGuard } from './UnsavedChangesGuard';
 import styles from './WorkflowEditor.module.css';
 import { WorkflowNode } from './WorkflowNode';
@@ -62,6 +66,8 @@ export function WorkflowEditor({
   );
   const [saved, setSaved] = useState(recovered?.base ?? latestVersion);
   const [canvas, setCanvas] = useState<ReactFlowInstance<EditorNode, EditorEdge>>();
+  // Recibe el foco cuando desaparece lo que lo tenía: un nodo borrado o un aviso.
+  const canvasElement = useRef<HTMLDivElement>(null);
   const submission = useSubmitDefinition(workspace.id, workflow.id, (version) => {
     setSaved(version);
     setRecovered(null);
@@ -102,10 +108,14 @@ export function WorkflowEditor({
     setSaved(version);
     setRecovered(null);
     submission.reset();
+    canvasElement.current?.focus();
   };
 
   const deleteSelected = (event: KeyboardEvent) => {
-    if (event.key === 'Backspace' || event.key === 'Delete') setGraph(removeSelected);
+    if (event.key !== 'Backspace' && event.key !== 'Delete') return;
+    if (![...graph.nodes, ...graph.edges].some((element) => element.selected)) return;
+    setGraph(removeSelected);
+    canvasElement.current?.focus();
   };
 
   const add = (type: NodeType) => {
@@ -126,25 +136,33 @@ export function WorkflowEditor({
         <p role="status" className="muted">
           {versionSummary(saved, publishedVersion, isDirty)}
         </p>
-        {!readOnly && (
-          <div className="actions">
-            <button
-              type="button"
-              disabled={!isDirty || submission.isPending}
-              onClick={() => submit(false)}
-            >
-              Save
-            </button>
-            <button
-              type="button"
-              className="primary"
-              disabled={isPublished || submission.isPending}
-              onClick={() => submit(true)}
-            >
-              {isDirty ? 'Save and publish' : 'Publish'}
-            </button>
-          </div>
-        )}
+        <div className="actions">
+          <Link to={executionsPath(workspace.id, workflow.id)} className="button">
+            Executions
+          </Link>
+          <RunWorkflowButton
+            workflow={workflow}
+            publishedVersion={publishedVersion}
+            disabled={isDirty || submission.isPending}
+          />
+          {!readOnly && (
+            <>
+              <ActionButton
+                unavailable={!isDirty || submission.isPending}
+                onClick={() => submit(false)}
+              >
+                Save
+              </ActionButton>
+              <ActionButton
+                className="primary"
+                unavailable={isPublished || submission.isPending}
+                onClick={() => submit(true)}
+              >
+                {isDirty ? 'Save and publish' : 'Publish'}
+              </ActionButton>
+            </>
+          )}
+        </div>
       </div>
 
       {readOnly && isDirty && (
@@ -212,7 +230,14 @@ export function WorkflowEditor({
 
       <div className={styles.workspace}>
         {!readOnly && <NodePalette nodes={graph.nodes} onAdd={add} />}
-        <div className={styles.canvas} onKeyDown={readOnly ? undefined : deleteSelected}>
+        <div
+          ref={canvasElement}
+          role="group"
+          aria-label="Workflow graph"
+          tabIndex={-1}
+          className={styles.canvas}
+          onKeyDown={readOnly ? undefined : deleteSelected}
+        >
           <ReactFlow<EditorNode, EditorEdge>
             nodes={nodes}
             edges={graph.edges}
@@ -230,6 +255,8 @@ export function WorkflowEditor({
             nodesConnectable={!readOnly}
             // Escucha en todo el documento: borraría el nodo aunque el foco esté en el panel.
             deleteKeyCode={null}
+            // Con el mínimo por defecto (0.5), en un teléfono no entran ni tres nodos.
+            minZoom={0.2}
             fitView
             fitViewOptions={{ maxZoom: 1 }}
           >
@@ -241,6 +268,7 @@ export function WorkflowEditor({
           {selectedNode && selected.length === 1 ? (
             <NodePanel
               key={selectedNode.id}
+              workflowId={workflow.id}
               node={selectedNode}
               graph={graph}
               readOnly={readOnly}
@@ -254,7 +282,10 @@ export function WorkflowEditor({
               onConfigChange={(config) =>
                 setGraph((current) => setConfig(current, selectedNode.id, config))
               }
-              onDelete={() => setGraph((current) => removeNode(current, selectedNode.id))}
+              onDelete={() => {
+                setGraph((current) => removeNode(current, selectedNode.id));
+                canvasElement.current?.focus();
+              }}
             />
           ) : (
             <p className="muted">

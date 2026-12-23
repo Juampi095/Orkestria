@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { ActionButton } from '../../components/ActionButton';
 import { ErrorNotice } from '../../components/ErrorNotice';
 import { useWorkspace } from '../workspaces/useWorkspace';
 import { CreateWorkflowDialog } from './CreateWorkflowDialog';
@@ -81,10 +82,14 @@ function WorkflowList() {
           Could not load more workflows.
         </p>
       )}
-      {hasNextPage && (
-        <button type="button" disabled={isFetchingNextPage} onClick={() => void fetchNextPage()}>
-          {isFetchingNextPage ? 'Loading…' : 'Load more'}
-        </button>
+      {/* Sigue ahí después de la última página: si desapareciera, se perdería el foco. */}
+      {(hasNextPage || data.pages.length > 1) && (
+        <ActionButton
+          unavailable={!hasNextPage || isFetchingNextPage}
+          onClick={() => void fetchNextPage()}
+        >
+          {isFetchingNextPage ? 'Loading…' : hasNextPage ? 'Load more' : 'No more workflows'}
+        </ActionButton>
       )}
     </>
   );

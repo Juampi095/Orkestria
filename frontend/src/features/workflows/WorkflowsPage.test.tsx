@@ -32,7 +32,8 @@ describe('workflow list', () => {
 
     await screen.findByRole('heading', { name: 'Refunds' });
     expect(screen.getAllByRole('listitem')).toHaveLength(2);
-    expect(screen.queryByRole('button', { name: 'Load more' })).toBeNull();
+    const end = screen.getByRole('button', { name: 'No more workflows' });
+    expect(end.getAttribute('aria-disabled')).toBe('true');
   });
 
   it('keeps what is loaded when the next page fails', async () => {
@@ -97,9 +98,12 @@ describe('lifecycle', () => {
       },
     });
 
-    fireEvent.click(await screen.findByRole('button', { name: 'Pause Lead intake' }));
+    const pause = await screen.findByRole('button', { name: 'Pause Lead intake' });
+    pause.focus();
+    fireEvent.click(pause);
 
-    await screen.findByRole('button', { name: 'Resume Lead intake' });
+    const resume = await screen.findByRole('button', { name: 'Resume Lead intake' });
+    expect(document.activeElement).toBe(resume);
     screen.getByText('Paused');
   });
 
@@ -142,6 +146,7 @@ describe('lifecycle', () => {
     await screen.findByText('Archived');
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
     expect(posts()).toBe(1);
+    expect(document.activeElement).toBe(screen.getByRole('link', { name: 'Lead intake' }));
   });
 });
 

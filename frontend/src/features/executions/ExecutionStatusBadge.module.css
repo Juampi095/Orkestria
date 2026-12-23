@@ -1,0 +1,28 @@
+.badge {
+  padding: 0 var(--space-2);
+  border-radius: var(--radius);
+  background: #e6e9ef;
+  color: #3d4658;
+  font-size: 0.875rem;
+}
+
+.badge[data-status='RUNNING'] {
+  background: #dce5fd;
+  color: #1f3a93;
+}
+
+.badge[data-status='RETRY_WAIT'],
+.badge[data-status='CANCEL_REQUESTED'] {
+  background: #fdebc8;
+  color: #6b4300;
+}
+
+.badge[data-status='SUCCEEDED'] {
+  background: #d9f2e1;
+  color: #14552b;
+}
+
+.badge[data-status='FAILED'] {
+  background: #fbdcd9;
+  color: #7d1812;
+}

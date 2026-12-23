@@ -1,4 +1,4 @@
-import { useId } from 'react';
+import { useId, useRef } from 'react';
 import { NODE_CATALOG } from '../nodeCatalog';
 import styles from './config.module.css';
 import {
@@ -116,6 +116,7 @@ function OperationFields({
 }) {
   const { name, args } = value;
   const variadic = OPERATIONS[name]?.variadic ?? false;
+  const addButton = useRef<HTMLButtonElement>(null);
 
   const changeName = (next: string) => {
     const size = OPERATIONS[next]?.variadic ? 2 : 1;
@@ -155,12 +156,17 @@ function OperationFields({
           {args.length > 2 && (
             <button
               type="button"
-              onClick={() => onChange({ ...value, args: args.slice(0, args.length - 1) })}
+              onClick={() => {
+                onChange({ ...value, args: args.slice(0, args.length - 1) });
+                // Con dos textos este botón desaparece, y el foco con él.
+                addButton.current?.focus();
+              }}
             >
               Remove the last text
             </button>
           )}
           <button
+            ref={addButton}
             type="button"
             onClick={() => onChange({ ...value, args: [...args, EMPTY_LITERAL] })}
           >

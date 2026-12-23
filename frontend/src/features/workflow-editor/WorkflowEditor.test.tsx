@@ -52,7 +52,9 @@ function fakeWorkflow(definition: Definition = triggerOnly) {
 }
 
 const button = (name: string | RegExp) => screen.getByRole<HTMLButtonElement>('button', { name });
+const isAvailable = (name: string) => button(name).getAttribute('aria-disabled') === 'false';
 const summary = (text: string | RegExp) => screen.findByText(text, { selector: '[role=status]' });
+const graphRegion = () => screen.getByRole('group', { name: 'Workflow graph' });
 const panel = () => within(screen.getByRole('complementary', { name: 'Selected node' }));
 const add = (label: string) => fireEvent.click(button(`+ ${label}`));
 
@@ -73,7 +75,7 @@ describe('workflow editor', () => {
     const { state, handlers } = fakeWorkflow({ schema_version: '1.0', nodes: [], edges: [] });
     openWorkspaceAs('editor', PATH, handlers);
     await screen.findByText('Start by adding a trigger.');
-    expect(button('Save').disabled).toBe(true);
+    expect(isAvailable('Save')).toBe(false);
 
     add('Manual trigger');
     expect(button('+ Webhook trigger').disabled).toBe(true);
@@ -101,7 +103,7 @@ describe('workflow editor', () => {
 
     fireEvent.click(button('Publish'));
     await summary('Version 2 · published');
-    expect(button('Publish').disabled).toBe(true);
+    expect(isAvailable('Publish')).toBe(false);
   });
 
   it('points each validation problem to its node, even after the graph changes', async () => {
@@ -507,7 +509,7 @@ describe('regressions', () => {
     set(await panel().findByLabelText('Value'), '99999999999999999999');
     fireEvent.click(button('Save'));
     await summary('Version 2 · never published');
-    await waitFor(() => expect(button('Publish').disabled).toBe(false));
+    await waitFor(() => expect(isAvailable('Publish')).toBe(true));
 
     await goToDashboard();
     await act(() => router.navigate(PATH));
@@ -551,6 +553,7 @@ describe('regressions', () => {
     const node = screen.getByText('transform_1', { selector: 'span' });
     fireEvent.keyDown(node, { key: 'Backspace', code: 'Backspace' });
     await waitFor(() => expect(panel().queryByRole('heading')).toBeNull());
+    expect(document.activeElement).toBe(graphRegion());
   });
 
   it('opens the version just saved when coming back before the refresh ends', async () => {
@@ -610,5 +613,51 @@ describe('regressions', () => {
     fireEvent.click(panel().getByRole('button', { name: 'Remove field field_1' }));
 
     expect(field('field_2').getByLabelText<HTMLInputElement>('Value').value).toBe('{"a":');
+  });
+
+  it('keeps the keyboard focus when what had it goes away', async () => {
+    const { handlers } = fakeWorkflow();
+    openWorkspaceAs('editor', PATH, handlers);
+    await summary('Version 1 · never published');
+    add('Transform data');
+    const press = (target: HTMLElement) => {
+      target.focus();
+      fireEvent.click(target);
+    };
+
+    const addField = panel().getByRole('button', { name: 'Add a field' });
+    press(addField);
+    press(panel().getByRole('button', { name: 'Remove field field_1' }));
+    expect(document.activeElement).toBe(addField);
+
+    press(panel().getByRole('button', { name: 'Delete node' }));
+    expect(document.activeElement).toBe(graphRegion());
+  });
+
+  it('leaves the focus on a node when there is nothing selected to delete', async () => {
+    const { handlers } = fakeWorkflow();
+    openWorkspaceAs('editor', PATH, handlers);
+    await summary('Version 1 · never published');
+    const node = screen.getByText('trigger_1').closest<HTMLElement>('.react-flow__node')!;
+
+    node.focus();
+    fireEvent.keyDown(node, { key: 'Backspace', code: 'Backspace' });
+
+    expect(document.activeElement).toBe(node);
+  });
+
+  it('does not save twice while the first save is on its way', async () => {
+    const { handlers } = fakeWorkflow();
+    const { calls } = openWorkspaceAs('editor', PATH, handlers);
+    await summary('Version 1 · never published');
+    add('Transform data');
+
+    fireEvent.click(button('Save'));
+    await waitFor(() => expect(isAvailable('Save')).toBe(false));
+    fireEvent.click(button('Save'));
+
+    await summary('Version 2 · never published');
+    const saves = calls.mock.calls.filter(([request]) => request.method === 'POST');
+    expect(saves).toHaveLength(1);
   });
 });

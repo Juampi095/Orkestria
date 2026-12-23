@@ -38,6 +38,11 @@ export class ApiError extends Error {
   }
 }
 
+/** A malformed id in the URL answers 400: for whoever opens it, it is the same. */
+export function isNotFound(error: Error): boolean {
+  return error instanceof ApiError && (error.status === 404 || error.status === 400);
+}
+
 export function errorFromResponse(response: Response, body: unknown): ApiError {
   const envelope = readEnvelope(body);
   if (!envelope) {

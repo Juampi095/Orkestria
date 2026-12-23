@@ -1,3 +1,4 @@
+import { WebhookSettings } from '../webhooks/WebhookSettings';
 import { ConfigForm } from './config/ConfigForm';
 import { ReferenceContext, type ReferenceSource } from './config/ReferenceContext';
 import { ancestors, canConnect, disconnect, type EditorNode, type Graph } from './graph';
@@ -5,6 +6,7 @@ import { NODE_CATALOG } from './nodeCatalog';
 import { outputPaths } from './outputs';
 
 interface NodePanelProps {
+  workflowId: string;
   node: EditorNode;
   graph: Graph;
   readOnly: boolean;
@@ -16,6 +18,7 @@ interface NodePanelProps {
 
 /** Details of the selected node. Also connects it without dragging, for keyboard and touch. */
 export function NodePanel({
+  workflowId,
   node,
   graph,
   readOnly,
@@ -41,6 +44,9 @@ export function NodePanel({
           onChange={onConfigChange}
         />
       </ReferenceContext>
+      {nodeType === 'trigger.webhook' && (
+        <WebhookSettings workflowId={workflowId} readOnly={readOnly} />
+      )}
       {ports.map((port) => (
         <label key={port} className="field">
           {port === 'next' ? 'Then go to' : `If ${port}, go to`}

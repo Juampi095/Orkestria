@@ -1,4 +1,5 @@
 import { ApiError } from '../api/errors';
+import { focusMain } from '../lib/focus';
 
 interface ErrorNoticeProps {
   title: string;
@@ -19,7 +20,14 @@ export function ErrorNotice({ title, error, onRetry }: ErrorNoticeProps) {
         </p>
       )}
       {onRetry && (
-        <button type="button" onClick={onRetry}>
+        <button
+          type="button"
+          onClick={() => {
+            onRetry();
+            // Mientras reintenta, este aviso se reemplaza por "Loading…".
+            focusMain();
+          }}
+        >
           Try again
         </button>
       )}

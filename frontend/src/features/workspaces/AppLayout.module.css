@@ -27,6 +27,8 @@
 }
 
 .content {
+  /* Recibe el foco al cambiar de página; no es un control. */
+  outline: none;
   max-width: 96rem;
   margin: 0 auto;
   padding: var(--space-6) var(--space-4);

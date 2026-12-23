@@ -3,6 +3,7 @@ import styles from './Dialog.module.css';
 
 interface DialogProps {
   title: string;
+  /** Escape. The dialog stays open until the parent unmounts it. */
   onCancel: () => void;
   children: ReactNode;
 }
@@ -28,6 +29,11 @@ export function Dialog({ title, onCancel, children }: DialogProps) {
       onCancel={(event) => {
         event.preventDefault();
         onCancel();
+      }}
+      // Un segundo Escape lo cierra aunque se haya cancelado el evento. Si sigue
+      // montado es porque no se podía cerrar todavía (por ejemplo, un pedido en curso).
+      onClose={({ currentTarget }) => {
+        if (!currentTarget.open) currentTarget.showModal();
       }}
     >
       <h2 id={titleId}>{title}</h2>

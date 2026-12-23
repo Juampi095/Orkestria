@@ -1,6 +1,7 @@
 import { useId, type SubmitEvent } from 'react';
 import { useNavigate } from 'react-router';
 import { ApiError } from '../../api/errors';
+import { ActionButton } from '../../components/ActionButton';
 import { Dialog } from '../../components/Dialog';
 import { workflowPath } from '../workspaces/workspacePath';
 import { useCreateWorkflow } from './queries';
@@ -69,9 +70,9 @@ export function CreateWorkflowDialog({ workspaceId, onClose }: CreateWorkflowDia
           <button type="button" onClick={onClose}>
             Cancel
           </button>
-          <button type="submit" className="primary" disabled={create.isPending}>
+          <ActionButton type="submit" className="primary" unavailable={create.isPending}>
             {create.isPending ? 'Creating…' : 'Create'}
-          </button>
+          </ActionButton>
         </div>
       </form>
     </Dialog>

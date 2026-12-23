@@ -2,6 +2,7 @@ import type { SubmitEvent } from 'react';
 import { Navigate, useLocation } from 'react-router';
 import { ApiError } from '../../api/errors';
 import { useSessionState } from '../../api/session';
+import { ActionButton } from '../../components/ActionButton';
 import styles from './LoginPage.module.css';
 import { useLogin } from './queries';
 
@@ -39,9 +40,9 @@ export function LoginPage() {
             {loginErrorMessage(login.error)}
           </p>
         )}
-        <button type="submit" className="primary" disabled={login.isPending}>
+        <ActionButton type="submit" className="primary" unavailable={login.isPending}>
           {login.isPending ? 'Signing in…' : 'Sign in'}
-        </button>
+        </ActionButton>
       </form>
     </main>
   );

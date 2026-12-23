@@ -1,4 +1,4 @@
-import { useId, useState } from 'react';
+import { useId, useRef, useState } from 'react';
 import type { NamedExpressions } from './configs';
 import styles from './config.module.css';
 import { EMPTY_LITERAL } from './expression';
@@ -21,6 +21,7 @@ export function NamedExpressionsField({
 }: NamedExpressionsFieldProps) {
   const entries = Object.entries(value);
   const names = Object.keys(value);
+  const addButton = useRef<HTMLButtonElement>(null);
   // Identidad de cada fila: con la posición, al quitar una las demás heredarían lo que
   // se estaba escribiendo en ella; con el nombre, renombrar perdería el foco.
   const [rows, setRows] = useState(() => ({
@@ -59,13 +60,17 @@ export function NamedExpressionsField({
           <button
             type="button"
             aria-label={`Remove ${itemLabel} ${name}`}
-            onClick={() => onChange(Object.fromEntries(entries.toSpliced(index, 1)))}
+            onClick={() => {
+              onChange(Object.fromEntries(entries.toSpliced(index, 1)));
+              // La fila se va con el foco adentro.
+              addButton.current?.focus();
+            }}
           >
             Remove
           </button>
         </div>
       ))}
-      <button type="button" onClick={add}>
+      <button ref={addButton} type="button" onClick={add}>
         Add a {itemLabel}
       </button>
     </>

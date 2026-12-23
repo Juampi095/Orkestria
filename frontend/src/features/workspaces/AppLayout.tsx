@@ -1,4 +1,5 @@
-import { Link, Navigate, Outlet, useNavigate, useParams } from 'react-router';
+import { useEffect, useRef } from 'react';
+import { Link, Navigate, Outlet, useLocation, useNavigate, useParams } from 'react-router';
 import { ErrorNotice } from '../../components/ErrorNotice';
 import { useCurrentUser } from '../auth/queries';
 import styles from './AppLayout.module.css';
@@ -11,8 +12,16 @@ import { workspacePath } from './workspacePath';
  */
 export function AppLayout() {
   const { workspaceId } = useParams();
+  const { pathname } = useLocation();
+  const main = useRef<HTMLElement>(null);
   const navigate = useNavigate();
   const { data, error, refetch } = useCurrentUser();
+
+  // El link que se siguió ya no está, y con él se fue el foco: sigue en la página nueva.
+  // Si el foco no se perdió (el selector de workspace), se queda donde estaba.
+  useEffect(() => {
+    if (document.activeElement === document.body) main.current?.focus();
+  }, [pathname]);
 
   if (!data) {
     return (
@@ -61,7 +70,7 @@ export function AppLayout() {
           Sign out
         </button>
       </header>
-      <main className={styles.content}>
+      <main ref={main} tabIndex={-1} className={styles.content}>
         {workspace ? (
           // La clave descarta el estado de la pantalla (diálogos, errores) al cambiar de workspace.
           <Outlet key={workspace.id} context={workspace satisfies Workspace} />
