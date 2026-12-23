@@ -137,6 +137,8 @@ func TestNodeConfigValidation(t *testing.T) {
 			config: `{"method": "GET", "url": "https://x.io", "retry_policy": {"max_attempts": 4}}`,
 			want:   []string{"invalid_value@/retry_policy/max_attempts"},
 		},
+		{name: "http GET with body", typ: NodeActionHTTP, config: `{"method": "GET", "url": "https://x.io", "body": {"kind": "literal", "value": 1}}`, want: []string{"not_allowed@/body"}},
+		{name: "http DELETE with body", typ: NodeActionHTTP, config: `{"method": "DELETE", "url": "https://x.io", "body": {"kind": "literal", "value": 1}}`},
 		{name: "http invalid body", typ: NodeActionHTTP, config: `{"method": "POST", "url": "https://x.io", "body": {"kind": "literal"}}`, want: []string{"required@/body/value"}},
 
 		// data.transform

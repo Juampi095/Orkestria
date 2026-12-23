@@ -259,7 +259,7 @@ An `action.http` node sends a request and passes `{status_code, headers, body}` 
 
 - Only public addresses on ports 80, 443, 8080 and 8443 can be called; loopback, private networks and cloud metadata addresses are blocked after DNS resolution (`http_destination_blocked`). To call a mock service during development, list its range in `HTTP_EGRESS_ALLOWED_CIDRS`.
 - Credentials cannot be stored in a workflow yet: headers or query parameters that look like one (`Authorization`, `X-Api-Key`, `?token=`) are rejected when you publish. Encrypted connections come in Milestone 3.5.
-- `GET`, `PUT` and `DELETE` are retried on network errors, timeouts and `408`/`429`/`502`/`503`/`504`; `POST` and `PATCH` never are. Redirects are not followed. A non-`2xx` response fails the node, and its error shows the status and the first 256 bytes of the body.
+- `GET`, `PUT` and `DELETE` are retried on network errors, timeouts and `408`/`429`/`502`/`503`/`504`; `POST` and `PATCH` never are. Redirects are not followed. A `GET` cannot have a body (rejected when you publish). A non-`2xx` response fails the node, and its error shows the status and the first 256 bytes of the body.
 - Cancelling the execution interrupts a request in flight within about 2 seconds.
 
 The full rules are in the [Architecture Specification](docs/architecture/architecture-spec.md#milestone-3-2026-12-22).

@@ -174,6 +174,12 @@ func parseHTTPConfig(raw json.RawMessage, l Limits) ([]locatedExpression, proble
 		exprs = append(exprs, locatedExpression{path: path, expr: c.Headers[name]})
 	}
 	if c.Body != nil {
+		// El body de un GET no tiene significado en HTTP (RFC 9110 §9.3.1) y
+		// hay proxies que lo descartan: el servidor recibiría otra cosa que la
+		// diseñada. En DELETE se acepta porque hay APIs que lo piden.
+		if c.Method == "GET" {
+			ps.add(CodeNotAllowed, "/body", "a GET request cannot have a body; use POST if the service expects one")
+		}
 		exprs = append(exprs, locatedExpression{path: "/body", expr: *c.Body})
 	}
 	// Las connections llegan en el Milestone 3.5: hasta entonces se rechaza al
