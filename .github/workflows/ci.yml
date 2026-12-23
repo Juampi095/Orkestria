@@ -88,3 +88,5 @@ jobs:
       # dentro de un check exigido por el ruleset de main/develop.
       - name: Lint OpenAPI contract
         run: make openapi-lint
+      - name: Check generated API types
+        run: make openapi-types-check
