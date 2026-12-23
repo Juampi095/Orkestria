@@ -13,7 +13,7 @@ export function WorkflowsPage() {
   const canCreate = canEditWorkflows(workspace.role);
 
   return (
-    <>
+    <div className={styles.page}>
       <title>{`Workflows · ${workspace.name} · Orkestria`}</title>
       <div className={styles.heading}>
         <h1>Workflows</h1>
@@ -27,7 +27,7 @@ export function WorkflowsPage() {
       {creating && (
         <CreateWorkflowDialog workspaceId={workspace.id} onClose={() => setCreating(false)} />
       )}
-    </>
+    </div>
   );
 }
 

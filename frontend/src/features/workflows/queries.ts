@@ -6,8 +6,8 @@ export type Workflow = components['schemas']['Workflow'];
 export type LifecycleAction = 'pause' | 'resume' | 'archive';
 
 // El workspace va en la clave: cada uno tiene su propia caché.
-const workflowsKey = (workspaceId: string) => ['workspaces', workspaceId, 'workflows'];
-const workspaceHeader = (workspaceId: string) => ({ 'X-Workspace-ID': workspaceId });
+export const workflowsKey = (workspaceId: string) => ['workspaces', workspaceId, 'workflows'];
+export const workspaceHeader = (workspaceId: string) => ({ 'X-Workspace-ID': workspaceId });
 
 export function useWorkflows(workspaceId: string) {
   return useInfiniteQuery({

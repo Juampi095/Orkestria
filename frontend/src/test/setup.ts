@@ -10,6 +10,13 @@ HTMLDialogElement.prototype.close = function () {
   this.open = false;
 };
 
+// Tampoco ResizeObserver, que React Flow usa para medir los nodos.
+globalThis.ResizeObserver = class {
+  observe() {}
+  unobserve() {}
+  disconnect() {}
+};
+
 // Sin `globals: true` en Vitest, Testing Library no puede registrar su limpieza automática.
 // Desmontamos explícitamente después de cada test para que el DOM no se filtre entre tests.
 afterEach(() => {

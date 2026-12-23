@@ -1,5 +1,4 @@
 import { Link, Navigate, Outlet, useNavigate, useParams } from 'react-router';
-import { endSession } from '../../api/session';
 import { ErrorNotice } from '../../components/ErrorNotice';
 import { useCurrentUser } from '../auth/queries';
 import styles from './AppLayout.module.css';
@@ -58,7 +57,7 @@ export function AppLayout() {
           </select>
         )}
         <span className={styles.user}>{user.email}</span>
-        <button type="button" onClick={() => endSession('signed_out')}>
+        <button type="button" onClick={() => void navigate('/logout')}>
           Sign out
         </button>
       </header>

@@ -1,6 +1,8 @@
 import { useId, type SubmitEvent } from 'react';
+import { useNavigate } from 'react-router';
 import { ApiError } from '../../api/errors';
 import { Dialog } from '../../components/Dialog';
+import { workflowPath } from '../workspaces/workspacePath';
 import { useCreateWorkflow } from './queries';
 
 // Límites del API (docs/api/openapi.yaml).
@@ -13,6 +15,7 @@ interface CreateWorkflowDialogProps {
 }
 
 export function CreateWorkflowDialog({ workspaceId, onClose }: CreateWorkflowDialogProps) {
+  const navigate = useNavigate();
   const create = useCreateWorkflow(workspaceId);
   const nameErrorId = useId();
   const descriptionErrorId = useId();
@@ -24,7 +27,7 @@ export function CreateWorkflowDialog({ workspaceId, onClose }: CreateWorkflowDia
     const form = new FormData(event.currentTarget);
     create.mutate(
       { name: String(form.get('name')), description: String(form.get('description')) },
-      { onSuccess: onClose },
+      { onSuccess: ({ workflow }) => void navigate(workflowPath(workspaceId, workflow.id)) },
     );
   };
 

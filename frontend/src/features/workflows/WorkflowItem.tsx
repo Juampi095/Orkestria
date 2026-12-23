@@ -1,7 +1,9 @@
 import { useState } from 'react';
+import { Link } from 'react-router';
 import { ApiError } from '../../api/errors';
 import { Dialog } from '../../components/Dialog';
 import type { Workspace } from '../workspaces/useWorkspace';
+import { workflowPath } from '../workspaces/workspacePath';
 import { canArchiveWorkflows, canEditWorkflows } from './permissions';
 import { useWorkflowLifecycle, type Workflow } from './queries';
 import { StatusBadge } from './StatusBadge';
@@ -25,7 +27,9 @@ export function WorkflowItem({ workspace, workflow }: WorkflowItemProps) {
     <li className={styles.item}>
       <div className={styles.summary}>
         <div className={styles.title}>
-          <h2>{name}</h2>
+          <h2>
+            <Link to={workflowPath(workspace.id, workflow.id)}>{name}</Link>
+          </h2>
           <StatusBadge status={status} />
         </div>
         {description && <p className={styles.description}>{description}</p>}

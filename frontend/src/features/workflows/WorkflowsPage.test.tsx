@@ -1,43 +1,18 @@
 import { fireEvent, screen, waitFor, within } from '@testing-library/react';
 import { beforeEach, describe, expect, it } from 'vitest';
-import { errorResponse, stubApi } from '../../test/fakeApi';
-import { renderApp, signIn } from '../../test/renderApp';
+import { errorResponse, type Handlers } from '../../test/fakeApi';
+import { openWorkspaceAs, version, workflow } from '../../test/fixtures';
+import { signIn } from '../../test/renderApp';
 import type { Role } from '../workspaces/useWorkspace';
 import type { Workflow } from './queries';
 
 const LIST = 'GET /api/v1/workflows';
 const CREATE = 'POST /api/v1/workflows';
 
-function workflow(overrides: Partial<Workflow> = {}): Workflow {
-  return {
-    id: 'wf-1',
-    workspace_id: 'ws-1',
-    name: 'Lead intake',
-    description: '',
-    status: 'ACTIVE',
-    published_version_id: null,
-    created_by: 'u-1',
-    created_at: '2026-12-01T10:00:00Z',
-    updated_at: '2026-12-02T10:00:00Z',
-    ...overrides,
-  };
-}
-
 const page = (items: Workflow[], nextCursor: string | null = null) =>
   Response.json({ items, next_cursor: nextCursor });
 
-function openAs(role: Role, handlers: Parameters<typeof stubApi>[0]) {
-  const calls = stubApi({
-    'GET /api/v1/auth/me': () =>
-      Response.json({
-        user: { id: 'u-1', email: 'ana@example.com' },
-        workspaces: [{ id: 'ws-1', name: 'Acme', role }],
-      }),
-    ...handlers,
-  });
-  renderApp('/w/ws-1');
-  return calls;
-}
+const openAs = (role: Role, handlers: Handlers) => openWorkspaceAs(role, '/w/ws-1', handlers);
 
 beforeEach(signIn);
 
@@ -146,7 +121,7 @@ describe('lifecycle', () => {
 
   it('archives only after confirming', async () => {
     let status: Workflow['status'] = 'ACTIVE';
-    const calls = openAs('owner', {
+    const { calls } = openAs('owner', {
       [LIST]: () => page([workflow({ status })]),
       [`${CREATE}/wf-1/archive`]: () => {
         status = 'ARCHIVED';
@@ -177,23 +152,24 @@ describe('creating a workflow', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Create' }));
   };
 
-  it('starts from an empty draft and shows it in the list', async () => {
-    const items: Workflow[] = [];
+  it('starts from an empty draft and opens it in the editor', async () => {
+    const created = workflow({ id: 'wf-9', name: 'Refunds', status: 'DRAFT' });
     let body: unknown;
-    openAs('editor', {
-      [LIST]: () => page(items),
+    const { router } = openAs('editor', {
+      [LIST]: () => page([]),
       [CREATE]: async (request) => {
         body = await request.json();
-        items.push(workflow({ name: 'Refunds', status: 'DRAFT' }));
-        return Response.json({ workflow: items[0], version: {} }, { status: 201 });
+        return Response.json({ workflow: created, version: version() }, { status: 201 });
       },
+      [`${LIST}/wf-9`]: () =>
+        Response.json({ workflow: created, latest_version: version(), published_version: null }),
     });
     await screen.findByText('No workflows yet');
 
     await fillAndSubmit();
 
-    await screen.findByRole('heading', { name: 'Refunds' });
-    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    await screen.findByText('Start by adding a trigger.');
+    expect(router.state.location.pathname).toBe('/w/ws-1/workflows/wf-9');
     expect(body).toEqual({
       name: 'Refunds',
       description: '',
