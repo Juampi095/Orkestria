@@ -260,8 +260,10 @@ func lockExecutionStatus(ctx context.Context, tx pgx.Tx, executionID string) (ex
 // Complete registra el éxito de un nodo. Si la ejecución tenía una
 // cancelación pendiente, termina en CANCELLED sin seguir; si hay un nodo
 // siguiente lo encola; si no, la ejecución termina en SUCCEEDED.
+// Los errores no se envuelven con el nodo: el motor, que lo conoce, agrega ese
+// contexto (igual en Fail).
 func (r *ExecutionRepository) Complete(ctx context.Context, c execution.Claim, done execution.Completion) error {
-	err := pgx.BeginFunc(ctx, r.pool, func(tx pgx.Tx) error {
+	return pgx.BeginFunc(ctx, r.pool, func(tx pgx.Tx) error {
 		j, err := lockOwnedJob(ctx, tx, c)
 		if err != nil {
 			return err
@@ -291,33 +293,19 @@ func (r *ExecutionRepository) Complete(ctx context.Context, c execution.Claim, d
 			return finishExecution(ctx, tx, j.executionID, execution.StatusSucceeded, done.Output, nil, done.Now)
 		}
 	})
-	if errors.Is(err, execution.ErrLeaseLost) {
-		return err
-	}
-	if err != nil {
-		return fmt.Errorf("complete node %s: %w", c.NodeID, err)
-	}
-	return nil
 }
 
 // Fail registra el fallo de un intento: reprograma el nodo si f.RetryAt no es
 // nil o, si no, falla el nodo y la ejecución. Con una cancelación pendiente
 // no reintenta: cancela.
 func (r *ExecutionRepository) Fail(ctx context.Context, c execution.Claim, f execution.Failure) error {
-	err := pgx.BeginFunc(ctx, r.pool, func(tx pgx.Tx) error {
+	return pgx.BeginFunc(ctx, r.pool, func(tx pgx.Tx) error {
 		j, err := lockOwnedJob(ctx, tx, c)
 		if err != nil {
 			return err
 		}
 		return failLocked(ctx, tx, j, f)
 	})
-	if errors.Is(err, execution.ErrLeaseLost) {
-		return err
-	}
-	if err != nil {
-		return fmt.Errorf("fail node %s: %w", c.NodeID, err)
-	}
-	return nil
 }
 
 func failLocked(ctx context.Context, tx pgx.Tx, j lockedJob, f execution.Failure) error {
@@ -328,7 +316,7 @@ func failLocked(ctx context.Context, tx pgx.Tx, j lockedJob, f execution.Failure
 	input := orEmpty(f.Input)
 
 	if j.executionStatus == execution.StatusCancelRequested {
-		return cancelLocked(ctx, tx, j, errData, f.Now)
+		return cancelLocked(ctx, tx, j, f.Input, errData, f.Now)
 	}
 	if j.executionStatus != execution.StatusRunning {
 		return fmt.Errorf("fail node: execution is %s, want RUNNING", j.executionStatus)
@@ -363,8 +351,10 @@ func failLocked(ctx context.Context, tx pgx.Tx, j lockedJob, f execution.Failure
 }
 
 // CancelClaimed cierra un job tomado cuya ejecución tiene una cancelación
-// pendiente: el worker la detecta al tomarlo y no ejecuta el nodo.
-func (r *ExecutionRepository) CancelClaimed(ctx context.Context, c execution.Claim, now time.Time) error {
+// pendiente: el worker la detecta al tomarlo y no ejecuta el nodo, o la
+// detecta mientras el nodo corre y lo corta. input es lo que el nodo llegó a
+// usar; nil conserva el que ya tenía.
+func (r *ExecutionRepository) CancelClaimed(ctx context.Context, c execution.Claim, input json.RawMessage, now time.Time) error {
 	err := pgx.BeginFunc(ctx, r.pool, func(tx pgx.Tx) error {
 		j, err := lockOwnedJob(ctx, tx, c)
 		if err != nil {
@@ -373,7 +363,7 @@ func (r *ExecutionRepository) CancelClaimed(ctx context.Context, c execution.Cla
 		if j.executionStatus != execution.StatusCancelRequested {
 			return fmt.Errorf("cancel node: execution is %s, want CANCEL_REQUESTED", j.executionStatus)
 		}
-		return cancelLocked(ctx, tx, j, nil, now)
+		return cancelLocked(ctx, tx, j, input, nil, now)
 	})
 	if errors.Is(err, execution.ErrLeaseLost) {
 		return err
@@ -385,8 +375,9 @@ func (r *ExecutionRepository) CancelClaimed(ctx context.Context, c execution.Cla
 }
 
 // cancelLocked cancela el nodo del job (que deja de procesarse sin ser un
-// fallo, por eso COMPLETED y no DEAD, decisión D4) y la ejecución.
-func cancelLocked(ctx context.Context, tx pgx.Tx, j lockedJob, errData []byte, now time.Time) error {
+// fallo, por eso COMPLETED y no DEAD, decisión D4) y la ejecución. input y
+// errData nil conservan lo que ya tenía el nodo.
+func cancelLocked(ctx context.Context, tx pgx.Tx, j lockedJob, input json.RawMessage, errData []byte, now time.Time) error {
 	if err := setJob(ctx, tx, j.jobID, execution.JobCompleted, nil, nil, now); err != nil {
 		return err
 	}
@@ -395,8 +386,10 @@ func cancelLocked(ctx context.Context, tx pgx.Tx, j lockedJob, errData []byte, n
 		nodeErr = json.RawMessage(errData)
 	}
 	if _, err := tx.Exec(ctx, `
-		UPDATE node_executions SET status = $2, error_data = COALESCE($3, error_data), finished_at = $4 WHERE id = $1`,
-		j.nodeExecutionID, execution.NodeCancelled, nodeErr, now); err != nil {
+		UPDATE node_executions
+		SET status = $2, input_data = COALESCE($3, input_data), error_data = COALESCE($4, error_data), finished_at = $5
+		WHERE id = $1`,
+		j.nodeExecutionID, execution.NodeCancelled, input, nodeErr, now); err != nil {
 		return fmt.Errorf("cancel node execution: %w", err)
 	}
 	if err := insertEvent(ctx, tx, j.executionID, j.nodeExecutionID, execution.EventNodeCancelled,
@@ -505,7 +498,7 @@ func (r *ExecutionRepository) RequestCancel(ctx context.Context, workspaceID, ex
 		case j.executionStatus == execution.StatusCancelRequested:
 			// Ya pedida: idempotente.
 		case hasJob && jobStatus == execution.JobQueued:
-			if err := cancelLocked(ctx, tx, j, nil, now); err != nil {
+			if err := cancelLocked(ctx, tx, j, nil, nil, now); err != nil {
 				return err
 			}
 		default:
@@ -529,20 +522,30 @@ func (r *ExecutionRepository) RequestCancel(ctx context.Context, workspaceID, ex
 // se cayó o se colgó). Cada recuperación cuenta como un intento (decisión
 // D3): con intentos disponibles el nodo vuelve a la cola de inmediato; si no,
 // falla el nodo y la ejecución. Devuelve cuántos jobs recuperó.
+//
+// Un job que falla al recuperarse se saltea en el resto de la pasada (su
+// transacción se revierte, así que queda como estaba) y su error se devuelve
+// junto con los demás: si no, como es el lease más viejo, cada pasada
+// empezaría y terminaría en él y los jobs de atrás no se recuperarían nunca.
+// Los salteados cuentan para limit, que acota el trabajo de una pasada.
 func (r *ExecutionRepository) RecoverExpiredLeases(ctx context.Context, now time.Time, maxAttempts, limit int) (int, error) {
 	recovered := 0
-	for recovered < limit {
-		found := false
+	// Vacío y no nil: nil viaja como NULL, "<> ALL(NULL)" no es verdadero para
+	// ninguna fila y el reaper no recuperaría nada.
+	skipped := []string{}
+	var errs []error
+	for recovered+len(skipped) < limit {
+		jobID := ""
 		err := pgx.BeginFunc(ctx, r.pool, func(tx pgx.Tx) error {
 			var j lockedJob
 			err := tx.QueryRow(ctx, `
 				SELECT j.id, j.attempt_count, n.id, n.node_id, n.execution_id
 				FROM execution_jobs j JOIN node_executions n ON n.id = j.node_execution_id
-				WHERE j.status = $1 AND j.locked_until < $2
+				WHERE j.status = $1 AND j.locked_until < $2 AND j.id <> ALL($3::uuid[])
 				ORDER BY j.locked_until
 				LIMIT 1
 				FOR UPDATE OF j SKIP LOCKED`,
-				execution.JobRunning, now,
+				execution.JobRunning, now, skipped,
 			).Scan(&j.jobID, &j.attempt, &j.nodeExecutionID, &j.nodeID, &j.executionID)
 			if errors.Is(err, pgx.ErrNoRows) {
 				return nil
@@ -550,7 +553,7 @@ func (r *ExecutionRepository) RecoverExpiredLeases(ctx context.Context, now time
 			if err != nil {
 				return fmt.Errorf("find expired lease: %w", err)
 			}
-			found = true
+			jobID = j.jobID
 			if j.executionStatus, err = lockExecutionStatus(ctx, tx, j.executionID); err != nil {
 				return err
 			}
@@ -564,15 +567,28 @@ func (r *ExecutionRepository) RecoverExpiredLeases(ctx context.Context, now time
 			}
 			return failLocked(ctx, tx, j, f)
 		})
-		if err != nil {
-			return recovered, fmt.Errorf("recover expired leases: %w", err)
+		switch {
+		case err != nil && jobID == "":
+			// Falló la búsqueda misma (por ejemplo, la base no responde): seguir
+			// solo repetiría el error.
+			return recovered, fmt.Errorf("recover expired leases: %w", errors.Join(append(errs, err)...))
+		case err != nil:
+			skipped = append(skipped, jobID)
+			errs = append(errs, fmt.Errorf("job %s: %w", jobID, err))
+		case jobID == "":
+			return recovered, joinRecoveryErrors(errs)
+		default:
+			recovered++
 		}
-		if !found {
-			break
-		}
-		recovered++
 	}
-	return recovered, nil
+	return recovered, joinRecoveryErrors(errs)
+}
+
+func joinRecoveryErrors(errs []error) error {
+	if len(errs) == 0 {
+		return nil
+	}
+	return fmt.Errorf("recover expired leases: %w", errors.Join(errs...))
 }
 
 // --- lecturas ---
@@ -585,6 +601,22 @@ const executionColumns = `id, workspace_id, workflow_id, workflow_version_id, we
 // mismo scanExecution.
 const executionSummaryColumns = `id, workspace_id, workflow_id, workflow_version_id, webhook_endpoint_id, trigger_type, status,
 	NULL::jsonb, NULL::jsonb, idempotency_key, created_at, started_at, finished_at, cancel_requested_at`
+
+// ExecutionStatus lee el estado de una ejecución, sin bloquearla ni filtrar
+// por workspace: la usa el motor, que ya tiene tomado un job de esa ejecución.
+// Es una lectura por clave primaria; cada nodo con I/O la repite cada pocos
+// segundos mientras corre.
+func (r *ExecutionRepository) ExecutionStatus(ctx context.Context, executionID string) (execution.Status, error) {
+	var st execution.Status
+	err := r.pool.QueryRow(ctx, `SELECT status FROM workflow_executions WHERE id = $1`, executionID).Scan(&st)
+	if isNotFound(err) {
+		return "", execution.ErrExecutionNotFound
+	}
+	if err != nil {
+		return "", fmt.Errorf("read execution status: %w", err)
+	}
+	return st, nil
+}
 
 // Get devuelve una ejecución del workspace o execution.ErrExecutionNotFound.
 func (r *ExecutionRepository) Get(ctx context.Context, workspaceID, executionID string) (execution.Execution, error) {

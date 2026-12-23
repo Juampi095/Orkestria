@@ -112,7 +112,7 @@ func (a *api) fail(w http.ResponseWriter, r *http.Request, err error) {
 	case errors.Is(err, workflow.ErrInvalidTransition):
 		writeError(w, r, http.StatusConflict, codeInvalidTransition, "the workflow's current status does not allow this operation", nil)
 	case errors.Is(err, domain.ErrWorkflowNotActive):
-		writeError(w, r, http.StatusConflict, codeWorkflowNotActive, "the workflow is not active; publish or resume it to run it", nil)
+		writeError(w, r, http.StatusConflict, codeWorkflowNotActive, "only an active workflow can run; this one is a draft, paused or archived", nil)
 	// La versión publicada empieza con otro trigger: una corrida manual de un
 	// workflow de webhook, o un request al webhook de uno manual.
 	case errors.Is(err, appexec.ErrTriggerNotManual), errors.Is(err, appexec.ErrTriggerNotWebhook):

@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
+	"runtime/debug"
 	"time"
 
 	domain "github.com/Juampi095/Orkestria/backend/internal/domain/execution"
@@ -19,7 +21,20 @@ const (
 	// MaxRuntime es la duración máxima de una ejecución, contada desde que un
 	// worker tomó su trigger (el tiempo en cola antes de empezar no cuenta).
 	MaxRuntime = 10 * time.Minute
+	// MaxNodeDuration acota cuánto corre un nodo, lecturas incluidas: el
+	// mayor timeout de un nodo es 30 s (ai.*, spec §5.6), y el margen hasta
+	// LeaseDuration queda para registrar el resultado antes de que otro
+	// worker pueda retomar el job.
+	MaxNodeDuration = 30 * time.Second
+	// CancelPollInterval es cada cuánto un nodo con I/O revisa si se pidió
+	// cancelar su ejecución (decisión D3 de M3). Es lo que tarda, como mucho,
+	// en cortarse un request en curso.
+	CancelPollInterval = 2 * time.Second
 )
+
+// errCancelRequested es la causa con la que se corta el contexto de un nodo
+// cuando se pide cancelar su ejecución mientras corre.
+var errCancelRequested = errors.New("execution cancellation requested")
 
 // Códigos de error que produce el motor; quedan en el historial del nodo.
 const (
@@ -38,7 +53,12 @@ type JobQueue interface {
 	Claim(ctx context.Context, workerID string, now, leaseUntil time.Time) (*domain.Claim, error)
 	Complete(ctx context.Context, c domain.Claim, done domain.Completion) error
 	Fail(ctx context.Context, c domain.Claim, f domain.Failure) error
-	CancelClaimed(ctx context.Context, c domain.Claim, now time.Time) error
+	// CancelClaimed cierra como cancelado el nodo de un job tomado cuya
+	// ejecución tiene una cancelación pendiente. input nil conserva el que ya
+	// tenía el nodo.
+	CancelClaimed(ctx context.Context, c domain.Claim, input json.RawMessage, now time.Time) error
+	// ExecutionStatus lee el estado actual de una ejecución, sin bloquearla.
+	ExecutionStatus(ctx context.Context, executionID string) (domain.Status, error)
 	SucceededOutputs(ctx context.Context, executionID string) (map[string]json.RawMessage, error)
 	// RecoverExpiredLeases devuelve a la cola, o falla, hasta limit jobs cuyo
 	// lease venció; devuelve cuántos recuperó.
@@ -47,13 +67,19 @@ type JobQueue interface {
 
 // EngineDependencies agrupa lo que necesita el motor. WorkerID identifica al
 // worker en los leases; Now y Jitter se inyectan para tests deterministas
-// (Jitter devuelve un valor en [0, 1)).
+// (Jitter devuelve un valor en [0, 1)). CancelPoll en cero vale
+// CancelPollInterval; los tests lo achican para no esperar. Logger recibe lo
+// que sirve para diagnosticar pero no va al historial (por ejemplo la causa de
+// red de un action.http); nil lo descarta.
 type EngineDependencies struct {
-	Queue    JobQueue
-	Versions VersionReader
-	WorkerID string
-	Now      func() time.Time
-	Jitter   func() float64
+	Queue      JobQueue
+	Versions   VersionReader
+	HTTP       HTTPClient
+	WorkerID   string
+	Now        func() time.Time
+	Jitter     func() float64
+	CancelPoll time.Duration
+	Logger     *slog.Logger
 }
 
 // Engine procesa los nodos de la cola, de a un job por llamada (spec §5.4).
@@ -64,6 +90,12 @@ type Engine struct {
 }
 
 func NewEngine(deps EngineDependencies) *Engine {
+	if deps.CancelPoll <= 0 {
+		deps.CancelPoll = CancelPollInterval
+	}
+	if deps.Logger == nil {
+		deps.Logger = slog.New(slog.DiscardHandler)
+	}
 	return &Engine{deps: deps}
 }
 
@@ -80,20 +112,33 @@ func (e *Engine) ProcessNext(ctx context.Context) (bool, error) {
 	if claim == nil {
 		return false, nil
 	}
-	return true, e.process(ctx, *claim, now)
+	return true, e.processRecovering(ctx, *claim, now)
+}
+
+// processRecovering convierte un panic al procesar el nodo en un fallo
+// internal_error reintentable, igual que cualquier falla de infraestructura.
+// Sin esto el job quedaría tomado hasta que venza el lease y un panic
+// determinista recién fallaría la ejecución después de tres leases. El valor y
+// el stack van al error que se loguea, nunca al historial que ve el usuario.
+// Si el panic viene de la propia escritura del fallo, el recover del worker
+// es la última red.
+func (e *Engine) processRecovering(ctx context.Context, c domain.Claim, claimedAt time.Time) (err error) {
+	defer func() {
+		if v := recover(); v != nil {
+			err = e.failInternal(ctx, c, fmt.Errorf("node %s panicked: %v\n%s", c.NodeID, v, debug.Stack()))
+		}
+	}()
+	return e.process(ctx, c, claimedAt)
 }
 
 func (e *Engine) process(ctx context.Context, c domain.Claim, claimedAt time.Time) error {
 	if c.Execution.Status == domain.StatusCancelRequested {
 		// La cancelación se pidió mientras el nodo esperaba: no se ejecuta.
-		if err := e.deps.Queue.CancelClaimed(ctx, c, e.deps.Now()); err != nil {
-			return fmt.Errorf("cancel node %s: %w", c.NodeID, err)
-		}
-		return nil
+		return e.cancel(ctx, c, nil)
 	}
 	if started := c.Execution.StartedAt; started != nil && claimedAt.Sub(*started) >= MaxRuntime {
 		return e.fail(ctx, c, nil, domain.PermanentError(CodeExecutionTimeout,
-			"the execution exceeded its maximum runtime of %s", MaxRuntime))
+			"the execution exceeded its maximum runtime of %s", MaxRuntime), domain.DefaultMaxAttempts)
 	}
 
 	s, err := e.run(ctx, c)
@@ -112,11 +157,23 @@ func (e *Engine) process(ctx context.Context, c domain.Claim, claimedAt time.Tim
 			// dejar el job trabado hasta que venza el lease.
 			return e.failInternal(ctx, c, fmt.Errorf("complete node %s: %w", c.NodeID, err))
 		}
+	case errors.Is(err, errCancelRequested):
+		// Se cortó en vuelo: no es un fallo del nodo ni del motor.
+		return e.cancel(ctx, c, s.input)
 	case errors.As(err, &nodeErr):
-		return e.fail(ctx, c, s.input, nodeErr)
+		return e.fail(ctx, c, s.input, nodeErr, s.maxAttempts)
 	default:
 		return e.failInternal(ctx, c, fmt.Errorf("process node %s: %w", c.NodeID, err))
 	}
+}
+
+// cancel cierra el nodo como cancelado. input es lo que el nodo llegó a usar
+// (en un action.http, el request que se mandó), o nil si no empezó.
+func (e *Engine) cancel(ctx context.Context, c domain.Claim, input json.RawMessage) error {
+	if err := e.deps.Queue.CancelClaimed(ctx, c, input, e.deps.Now()); err != nil {
+		return fmt.Errorf("cancel node %s: %w", c.NodeID, err)
+	}
+	return nil
 }
 
 // failInternal registra una falla de infraestructura, no del nodo: se
@@ -124,7 +181,7 @@ func (e *Engine) process(ctx context.Context, c domain.Claim, claimedAt time.Tim
 // usuario); vuelve al llamador para que lo registre en los logs.
 func (e *Engine) failInternal(ctx context.Context, c domain.Claim, cause error) error {
 	internal := domain.RetryableError(CodeInternalError, "the engine could not process this node")
-	if failErr := e.fail(ctx, c, nil, internal); failErr != nil {
+	if failErr := e.fail(ctx, c, nil, internal, domain.DefaultMaxAttempts); failErr != nil {
 		return errors.Join(cause, failErr)
 	}
 	return cause
@@ -144,10 +201,11 @@ func (e *Engine) RecoverExpiredLeases(ctx context.Context) (int, error) {
 	return n, nil
 }
 
-// fail registra el fallo de un intento y decide si se reintenta.
-func (e *Engine) fail(ctx context.Context, c domain.Claim, input json.RawMessage, nodeErr *domain.NodeError) error {
+// fail registra el fallo de un intento y decide si se reintenta, con los
+// intentos que admite el nodo.
+func (e *Engine) fail(ctx context.Context, c domain.Claim, input json.RawMessage, nodeErr *domain.NodeError, maxAttempts int) error {
 	f := domain.Failure{Input: input, Error: nodeErr, Now: e.deps.Now()}
-	if domain.ShouldRetry(nodeErr, c.Attempt, domain.DefaultMaxAttempts) {
+	if domain.ShouldRetry(nodeErr, c.Attempt, maxAttempts) {
 		retryAt := f.Now.Add(domain.RetryDelay(c.Attempt, e.deps.Jitter()))
 		f.RetryAt = &retryAt
 	}
@@ -158,41 +216,99 @@ func (e *Engine) fail(ctx context.Context, c domain.Claim, input json.RawMessage
 }
 
 // step es el resultado de ejecutar un nodo. input nil se guarda como {}.
+// input y maxAttempts valen también cuando el nodo falla.
 type step struct {
-	input  json.RawMessage
-	output json.RawMessage
-	next   *domain.NextNode
+	input       json.RawMessage
+	output      json.RawMessage
+	next        *domain.NextNode
+	maxAttempts int
 }
 
 // run ejecuta el nodo del job y elige el nodo siguiente. Devuelve un
 // *domain.NodeError si falló el nodo, u otro error si falló la infraestructura.
 func (e *Engine) run(ctx context.Context, c domain.Claim) (step, error) {
+	s := step{maxAttempts: domain.DefaultMaxAttempts}
 	x := c.Execution
 	version, err := e.deps.Versions.GetVersion(ctx, x.WorkspaceID, x.WorkflowID, x.WorkflowVersionID)
 	if err != nil {
-		return step{}, fmt.Errorf("read workflow version: %w", err)
+		return s, fmt.Errorf("read workflow version: %w", err)
 	}
 	def := version.Definition()
 	node, ok := def.Node(c.NodeID)
 	if !ok {
-		return step{}, domain.PermanentError(CodeInvalidDefinition, "node %q is not in the workflow version", c.NodeID)
+		return s, domain.PermanentError(CodeInvalidDefinition, "node %q is not in the workflow version", c.NodeID)
+	}
+	if n, ok := node.MaxAttemptsOverride(); ok {
+		s.maxAttempts = n
 	}
 
-	r, err := e.runNode(ctx, x, node)
-	if err != nil {
-		return step{}, err
+	nodeCtx, cancel := context.WithTimeout(ctx, MaxNodeDuration)
+	defer cancel()
+	if doesIO(node.Type) {
+		var stop func()
+		nodeCtx, stop = e.watchCancellation(nodeCtx, x.ID)
+		defer stop()
 	}
-	s := step{}
+	r, runErr := e.runNode(nodeCtx, c, node)
 	if s.input, err = encode(r.input); err != nil {
-		return step{}, err
+		return s, err
+	}
+	if runErr != nil {
+		if errors.Is(context.Cause(nodeCtx), errCancelRequested) {
+			// Lo que haya devuelto el runner es consecuencia del corte.
+			return s, fmt.Errorf("node %s interrupted: %w", c.NodeID, errCancelRequested)
+		}
+		return s, runErr
 	}
 	if s.output, err = encode(r.output); err != nil {
-		return step{}, err
+		return s, err
 	}
 	if next, ok := def.Successor(node.ID, r.port); ok {
 		s.next = &domain.NextNode{NodeID: next.ID, NodeType: string(next.Type)}
 	}
 	return s, nil
+}
+
+// doesIO dice si el nodo espera a un servicio externo y vale la pena poder
+// cortarlo en vuelo. Los nodos puros terminan en milisegundos: se cancelan al
+// cerrarse, como en M2. ai.* se suma en M4.
+func doesIO(t workflow.NodeType) bool {
+	return t == workflow.NodeActionHTTP
+}
+
+// watchCancellation devuelve un contexto hijo de ctx que se corta con la causa
+// errCancelRequested si alguien pide cancelar la ejecución mientras el nodo
+// corre (spec §5.1). Revisa el estado cada CancelPoll. stop termina la
+// vigilancia y espera a la goroutine, para que no sobreviva al nodo.
+//
+// Si una lectura del estado falla, el nodo sigue: se vuelve a mirar en el
+// próximo intervalo y, en el peor caso, la cancelación se aplica al cerrar el
+// nodo (Complete y Fail la respetan). Cortar el nodo por una falla de la base
+// convertiría un problema pasajero en un request a medias.
+func (e *Engine) watchCancellation(ctx context.Context, executionID string) (watched context.Context, stop func()) {
+	watched, cancel := context.WithCancelCause(ctx)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		ticker := time.NewTicker(e.deps.CancelPoll)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-watched.Done():
+				return
+			case <-ticker.C:
+				st, err := e.deps.Queue.ExecutionStatus(watched, executionID)
+				if err == nil && st == domain.StatusCancelRequested {
+					cancel(errCancelRequested)
+					return
+				}
+			}
+		}
+	}()
+	return watched, func() {
+		cancel(nil)
+		<-done
+	}
 }
 
 // nodeResult es lo que devuelve un runner: las entradas resueltas que vale la
@@ -204,7 +320,8 @@ type nodeResult struct {
 }
 
 // runNode elige el runner según el tipo de nodo.
-func (e *Engine) runNode(ctx context.Context, x domain.Execution, node workflow.Node) (nodeResult, error) {
+func (e *Engine) runNode(ctx context.Context, c domain.Claim, node workflow.Node) (nodeResult, error) {
+	x := c.Execution
 	switch node.Type {
 	case workflow.NodeTriggerManual:
 		return nodeResult{output: manualTriggerOutput(x), port: workflow.PortNext}, nil
@@ -239,9 +356,15 @@ func (e *Engine) runNode(ctx context.Context, x domain.Execution, node workflow.
 			port = workflow.PortTrue
 		}
 		return nodeResult{input: result.Operands, output: map[string]any{"matched": result.Matched}, port: port}, nil
+	case workflow.NodeActionHTTP:
+		out, err := e.outputs(ctx, x.ID)
+		if err != nil {
+			return nodeResult{}, err
+		}
+		return e.runHTTP(ctx, c, node, out)
 	default:
-		// action.http y ai.* llegan en M3 y M4. Mientras tanto, una versión
-		// publicada que los use falla en ese nodo, sin reintentos.
+		// ai.* llega en M4. Mientras tanto, una versión publicada que lo use
+		// falla en ese nodo, sin reintentos.
 		return nodeResult{}, domain.PermanentError(CodeUnsupportedNode, "node type %s cannot run yet", node.Type)
 	}
 }

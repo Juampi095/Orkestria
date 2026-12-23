@@ -25,6 +25,10 @@ type NodeError struct {
 	Kind    ErrorKind `json:"kind"`
 	Code    string    `json:"code"`
 	Message string    `json:"message"`
+	// Details son datos estructurados para depurar, por ejemplo el código de
+	// estado y el comienzo del body de una respuesta HTTP fallida. Acotados:
+	// quedan en el historial.
+	Details map[string]any `json:"details,omitempty"`
 }
 
 func (e *NodeError) Error() string {

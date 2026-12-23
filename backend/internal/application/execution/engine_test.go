@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 
@@ -16,7 +17,7 @@ import (
 // grafo (eso pasó al publicar), así que hay nodos sueltos para cada escenario.
 //
 //	start -> shape -> check -(true)-> tag     (false: sin edge, la rama termina)
-//	hook, lonely, broken, http: nodos sueltos
+//	hook, lonely, broken, ai y los action.http: nodos sueltos
 const engineDefinition = `{
   "schema_version": "1.0",
   "nodes": [
@@ -37,7 +38,17 @@ const engineDefinition = `{
     {"id": "broken", "type": "data.transform", "config": {"fields": {
       "m": {"kind": "operation", "name": "trim", "args": [{"kind": "literal", "value": 42}]}
     }}},
-    {"id": "http", "type": "action.http", "config": {"method": "GET", "url": "https://example.com"}}
+    {"id": "ai", "type": "ai.classify", "config": {"input": {"kind": "reference", "node_id": "start", "path": "/payload/email"}, "categories": ["a", "b"]}},
+    {"id": "post", "type": "action.http", "config": {"method": "POST", "url": "https://api.example.com/leads",
+      "headers": {"X-Source": {"kind": "reference", "node_id": "start", "path": "/trigger_type"},
+                  "X-Optional": {"kind": "literal", "value": null}},
+      "body": {"kind": "reference", "node_id": "start", "path": "/payload"}}},
+    {"id": "fetch", "type": "action.http", "config": {"method": "GET", "url": "https://api.example.com/leads",
+      "headers": {"Content-Type": {"kind": "literal", "value": "text/plain"}}, "timeout_ms": 2000}},
+    {"id": "fetch2", "type": "action.http", "config": {"method": "GET", "url": "https://api.example.com/leads",
+      "retry_policy": {"max_attempts": 2}}},
+    {"id": "badheader", "type": "action.http", "config": {"method": "GET", "url": "https://api.example.com/leads",
+      "headers": {"X-Bad": {"kind": "reference", "node_id": "ghost", "path": "/x"}}}}
   ],
   "edges": [
     {"id": "e1", "source_node_id": "start", "source_port": "next", "target_node_id": "shape"},
@@ -59,6 +70,7 @@ type engineFixture struct {
 	engine   *Engine
 	queue    *fakeQueue
 	versions *fakeWorkflows
+	http     *fakeHTTP
 	now      time.Time
 }
 
@@ -84,12 +96,16 @@ func newEngineFixture(t *testing.T, nodeID string, attempt int) *engineFixture {
 		},
 		outputs: map[string]json.RawMessage{"start": json.RawMessage(manualStartOutput)},
 	}
+	f.http = &fakeHTTP{resp: OutboundResponse{StatusCode: 200}}
 	f.engine = NewEngine(EngineDependencies{
 		Queue:    f.queue,
 		Versions: f.versions,
+		HTTP:     f.http,
 		WorkerID: "worker-1",
 		Now:      func() time.Time { return f.now },
 		Jitter:   func() float64 { return jitter },
+		// Corto para que los tests de cancelación en vuelo no esperen 2 s.
+		CancelPoll: 5 * time.Millisecond,
 	})
 	return f
 }
@@ -106,9 +122,9 @@ func (f *engineFixture) process(t *testing.T) error {
 // completion devuelve el único Complete registrado o falla el test.
 func (f *engineFixture) completion(t *testing.T) domain.Completion {
 	t.Helper()
-	if len(f.queue.completions) != 1 || len(f.queue.failures) != 0 || f.queue.cancelled != 0 {
+	if len(f.queue.completions) != 1 || len(f.queue.failures) != 0 || len(f.queue.cancelled) != 0 {
 		t.Fatalf("want exactly one completion, got %d completions, %d failures, %d cancels",
-			len(f.queue.completions), len(f.queue.failures), f.queue.cancelled)
+			len(f.queue.completions), len(f.queue.failures), len(f.queue.cancelled))
 	}
 	return f.queue.completions[0]
 }
@@ -116,9 +132,9 @@ func (f *engineFixture) completion(t *testing.T) domain.Completion {
 // failure devuelve el único Fail registrado o falla el test.
 func (f *engineFixture) failure(t *testing.T) domain.Failure {
 	t.Helper()
-	if len(f.queue.failures) != 1 || len(f.queue.completions) != 0 || f.queue.cancelled != 0 {
+	if len(f.queue.failures) != 1 || len(f.queue.completions) != 0 || len(f.queue.cancelled) != 0 {
 		t.Fatalf("want exactly one failure, got %d completions, %d failures, %d cancels",
-			len(f.queue.completions), len(f.queue.failures), f.queue.cancelled)
+			len(f.queue.completions), len(f.queue.failures), len(f.queue.cancelled))
 	}
 	return f.queue.failures[0]
 }
@@ -255,7 +271,7 @@ func TestProcessNextNodeFailures(t *testing.T) {
 		wantCode string
 	}{
 		{"evaluation error", "broken", "", workflow.EvalCodeTypeMismatch},
-		{"node without runner", "http", "", CodeUnsupportedNode},
+		{"node without runner", "ai", "", CodeUnsupportedNode},
 		{"node missing from the version", "ghost", "", CodeInvalidDefinition},
 		{"unreadable webhook request", "hook", `[1, 2]`, CodeInvalidTriggerPayload},
 	}
@@ -296,12 +312,15 @@ func TestProcessNextCancelRequested(t *testing.T) {
 	if err := f.process(t); err != nil {
 		t.Fatalf("ProcessNext: %v", err)
 	}
-	if f.queue.cancelled != 1 || len(f.queue.completions)+len(f.queue.failures) != 0 {
+	if len(f.queue.cancelled) != 1 || len(f.queue.completions)+len(f.queue.failures) != 0 {
 		t.Errorf("cancelled %d, completions %d, failures %d; want only the cancellation",
-			f.queue.cancelled, len(f.queue.completions), len(f.queue.failures))
+			len(f.queue.cancelled), len(f.queue.completions), len(f.queue.failures))
 	}
 	if f.versions.calls != 0 {
 		t.Error("the engine read the version of a cancelled execution")
+	}
+	if f.queue.cancelled[0] != nil {
+		t.Errorf("input = %s, want none: the node never ran", f.queue.cancelled[0])
 	}
 }
 
@@ -436,5 +455,25 @@ func TestProcessNextRecordsAFailureWhenTheResultCannotBeSaved(t *testing.T) {
 	got := f.failure(t)
 	if got.Error.Code != CodeInternalError || got.Error.Kind != domain.ErrorRetryable || got.RetryAt == nil {
 		t.Errorf("failure = %+v (error %+v), want a retryable %s", got, got.Error, CodeInternalError)
+	}
+}
+
+// Un panic mientras corre el nodo se registra como internal_error
+// reintentable. Antes lo atrapaba solo el worker: el job quedaba tomado hasta
+// que vencía el lease y, si el panic se repetía, la ejecución fallaba recién
+// después de tres leases (más de tres minutos) con un lease_expired engañoso.
+func TestProcessNextRecordsAPanicAsAnInternalError(t *testing.T) {
+	f := newEngineFixture(t, "shape", 1)
+	f.versions.versionPanic = "boom"
+	err := f.process(t)
+	if err == nil || !strings.Contains(err.Error(), "panicked: boom") || !strings.Contains(err.Error(), "goroutine") {
+		t.Fatalf("err = %v, want the panic value and its stack for the logs", err)
+	}
+	got := f.failure(t)
+	if got.Error.Code != CodeInternalError || got.Error.Kind != domain.ErrorRetryable || got.RetryAt == nil {
+		t.Errorf("failure = %+v (error %+v), want a retryable %s", got, got.Error, CodeInternalError)
+	}
+	if strings.Contains(got.Error.Message, "boom") {
+		t.Errorf("the panic value reached the user-facing error: %q", got.Error.Message)
 	}
 }

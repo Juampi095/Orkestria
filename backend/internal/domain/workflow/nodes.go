@@ -89,13 +89,40 @@ const maxHTTPRetryAttempts = 3 // spec §4.9: el override no puede superar 3 int
 
 var httpMethods = []string{"GET", "POST", "PUT", "PATCH", "DELETE"}
 
-// sensitiveHeaders no se aceptan en la config: las credenciales llegan por
-// connection_id y se guardan cifradas, nunca en el grafo (spec §4.1).
-var sensitiveHeaders = map[string]bool{
-	"authorization":       true,
-	"proxy-authorization": true,
-	"cookie":              true,
-	"x-api-key":           true,
+// credentialMarkers reconoce nombres de headers y de parámetros de la URL que
+// suelen llevar credenciales. Las credenciales llegan por connection_id y se
+// guardan cifradas, nunca en el grafo (spec §4.1): sin connections todavía
+// (Milestone 3.5), un usuario las pondría en un header como X-Auth-Token o en
+// ?api_key=, y quedarían en texto plano en la versión y en el historial. Una
+// lista así nunca es completa; cubre los nombres habituales.
+var credentialMarkers = []string{
+	"auth", "token", "secret", "password", "passwd", "credential", "signature",
+	"session", "cookie", "apikey", "api-key", "api_key", "access-key", "access_key",
+	"private-key", "private_key",
+}
+
+// credentialQueryParams son nombres de parámetro que, sin contener un
+// marcador, se usan para credenciales (?key= de muchas APIs, ?sig=).
+var credentialQueryParams = map[string]bool{"key": true, "sig": true}
+
+func looksLikeCredential(name string) bool {
+	lower := strings.ToLower(name)
+	return slices.ContainsFunc(credentialMarkers, func(m string) bool { return strings.Contains(lower, m) })
+}
+
+// reservedHeaders los pone Orkestria o el transporte HTTP: aceptarlos de la
+// config permitiría romper el request (Content-Length, Host) o la semántica
+// del nodo (Idempotency-Key es el id del intento; con Accept-Encoding el
+// cliente no descomprimiría y el límite de 1 MiB mediría bytes comprimidos).
+var reservedHeaders = map[string]bool{
+	"host": true, "content-length": true, "transfer-encoding": true, "connection": true,
+	"keep-alive": true, "te": true, "trailer": true, "upgrade": true, "expect": true,
+	"accept-encoding": true, "idempotency-key": true,
+}
+
+func reservedHeader(name string) bool {
+	lower := strings.ToLower(name)
+	return reservedHeaders[lower] || strings.HasPrefix(lower, "proxy-")
 }
 
 type httpConfig struct {
@@ -125,22 +152,40 @@ func parseHTTPConfig(raw json.RawMessage, l Limits) ([]locatedExpression, proble
 	validateStaticURL(c.URL, &ps)
 
 	var exprs []locatedExpression
+	// Los nombres de header no distinguen mayúsculas: "X-Trace" y "x-trace"
+	// son el mismo header y cuál se mandaría dependería del orden de un map.
+	seen := make(map[string]string, len(c.Headers))
 	// Ordenamos los nombres para que los problemas salgan en orden determinista.
 	for _, name := range slices.Sorted(maps.Keys(c.Headers)) {
 		path := "/headers/" + escapePointerToken(name)
+		lower := strings.ToLower(name)
+		first, repeated := seen[lower]
+		seen[lower] = name
 		switch {
 		case !validHeaderName(name):
 			ps.add(CodeInvalidValue, path, "invalid header name %q", name)
-		case sensitiveHeaders[strings.ToLower(name)]:
-			ps.add(CodeSensitiveHeader, path, "header %q carries credentials; use a connection_id instead", name)
+		case repeated:
+			ps.add(CodeInvalidValue, path, "header %q repeats %q: header names are case-insensitive", name, first)
+		case looksLikeCredential(name):
+			ps.add(CodeSensitiveHeader, path, "header %q looks like it carries credentials, which must not be stored in a workflow", name)
+		case reservedHeader(name):
+			ps.add(CodeNotAllowed, path, "header %q is set by Orkestria and cannot be configured", name)
 		}
 		exprs = append(exprs, locatedExpression{path: path, expr: c.Headers[name]})
 	}
 	if c.Body != nil {
+		// El body de un GET no tiene significado en HTTP (RFC 9110 §9.3.1) y
+		// hay proxies que lo descartan: el servidor recibiría otra cosa que la
+		// diseñada. En DELETE se acepta porque hay APIs que lo piden.
+		if c.Method == "GET" {
+			ps.add(CodeNotAllowed, "/body", "a GET request cannot have a body; use POST if the service expects one")
+		}
 		exprs = append(exprs, locatedExpression{path: "/body", expr: *c.Body})
 	}
-	if c.ConnectionID != nil && strings.TrimSpace(*c.ConnectionID) == "" {
-		ps.add(CodeInvalidValue, "/connection_id", "connection_id must not be empty when present")
+	// Las connections llegan en el Milestone 3.5: hasta entonces se rechaza al
+	// publicar, no al ejecutar, para que el error aparezca al guardar el diseño.
+	if c.ConnectionID != nil {
+		ps.add(CodeNotAllowed, "/connection_id", "connections are not available yet")
 	}
 	if c.TimeoutMS != nil && (*c.TimeoutMS < 1 || *c.TimeoutMS > maxHTTPTimeoutMS) {
 		ps.add(CodeInvalidValue, "/timeout_ms", "timeout_ms must be between 1 and %d", maxHTTPTimeoutMS)
@@ -162,8 +207,30 @@ func validateStaticURL(raw string, ps *problems) {
 		return
 	}
 	if u.User != nil {
-		ps.add(CodeCredentialsInURL, "/url", "url must not embed credentials; use a connection_id instead")
+		ps.add(CodeCredentialsInURL, "/url", "url must not embed credentials")
 	}
+	for _, name := range queryParamNames(u.RawQuery) {
+		if looksLikeCredential(name) || credentialQueryParams[strings.ToLower(name)] {
+			ps.add(CodeCredentialsInURL, "/url", "query parameter %q looks like a credential, which must not be stored in a workflow", name)
+		}
+	}
+}
+
+// queryParamNames devuelve los nombres de parámetro del query, ordenados y
+// sin repetir. Separa también por ";": url.ParseQuery descarta en silencio
+// los pares que lo contienen, pero hay servidores que lo usan de separador y
+// leerían ?x=1;api_key=... como una credencial. La URL se manda tal cual, así
+// que un nombre mal escapado se revisa como está escrito.
+func queryParamNames(rawQuery string) []string {
+	names := map[string]bool{}
+	for pair := range strings.FieldsFuncSeq(rawQuery, func(r rune) bool { return r == '&' || r == ';' }) {
+		name, _, _ := strings.Cut(pair, "=")
+		if unescaped, err := url.QueryUnescape(name); err == nil {
+			name = unescaped
+		}
+		names[name] = true
+	}
+	return slices.Sorted(maps.Keys(names))
 }
 
 // validHeaderName aplica la gramática de token de RFC 9110 §5.6.2.

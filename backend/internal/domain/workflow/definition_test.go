@@ -44,6 +44,9 @@ func TestDecodeErrorsDoNotLeakGoTypes(t *testing.T) {
 		{"wrong type at a field", `{"nodes": "x"}`, `field "nodes" has the wrong type (got string)`},
 		// Desde Go 1.27, encoding/json incluye los índices de los arrays en el campo.
 		{"wrong type deep inside", `{"nodes": [{"id": "a", "position": {"x": "1"}}]}`, `field "nodes.0.position.x" has the wrong type (got string)`},
+		// Un número válido que no entra en el campo: el tipo JSON es el correcto.
+		{"number out of range", `{"nodes": [{"id": "a", "position": {"x": 1e1000000}}]}`,
+			`field "nodes.0.position.x" has a number out of range or not allowed here (got number 1e1000000)`},
 		{"not an object", `[]`, "expected a JSON object, got array"},
 		{"unknown field", `{"schema_version": "1.0", "nope": 1}`, `unknown field "nope"`},
 		{"truncated", `{"nodes": [`, "unexpected end of JSON"},
@@ -171,6 +174,28 @@ func TestValidateStructure(t *testing.T) {
 				d.Nodes[4].Config = []byte(`{"fields": {"a\u0000": {"kind": "literal", "value": 1}}}`)
 			},
 			want: []string{"invalid_value@/nodes/4/config/fields/a\x00"},
+		},
+		{
+			name: "number outside the supported range in a config value",
+			mutate: func(d *Definition) {
+				d.Nodes[4].Config = []byte(`{"fields": {"x": {"kind": "literal", "value": [1, 0e-20000]}}}`)
+			},
+			want: []string{"invalid_value@/nodes/4/config/fields/x/value/1"},
+		},
+		{
+			// encoding/json lo reemplazaría por U+FFFD; jsonb lo rechaza.
+			name: "unpaired surrogate escape in a config",
+			mutate: func(d *Definition) {
+				d.Nodes[4].Config = []byte(`{"fields": {"x": {"kind": "literal", "value": "\udc00"}}}`)
+			},
+			want: []string{"invalid_value@/nodes/4/config"},
+		},
+		{
+			name: "invalid UTF-8 in a config",
+			mutate: func(d *Definition) {
+				d.Nodes[4].Config = []byte("{\"fields\": {\"x\": {\"kind\": \"literal\", \"value\": \"\xc3\"}}}")
+			},
+			want: []string{"invalid_value@/nodes/4/config"},
 		},
 		{
 			name:   "NUL in an edge port",

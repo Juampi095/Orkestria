@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"sync"
 	"testing"
 	"time"
 
@@ -43,10 +44,11 @@ func (m fakeMembers) Role(_ context.Context, _, userID string) (identity.Role, e
 
 // fakeWorkflows guarda un workflow y sus versiones, aislados por workspace.
 type fakeWorkflows struct {
-	workflow   *workflow.Workflow
-	versions   map[string]*workflow.Version
-	versionErr error
-	calls      int
+	workflow     *workflow.Workflow
+	versions     map[string]*workflow.Version
+	versionErr   error
+	versionPanic any // si no es nil, GetVersion entra en panic con este valor
+	calls        int
 }
 
 func (f *fakeWorkflows) Get(_ context.Context, ws, id string) (*workflow.Workflow, error) {
@@ -59,6 +61,9 @@ func (f *fakeWorkflows) Get(_ context.Context, ws, id string) (*workflow.Workflo
 
 func (f *fakeWorkflows) GetVersion(_ context.Context, ws, wfID, id string) (*workflow.Version, error) {
 	f.calls++
+	if f.versionPanic != nil {
+		panic(f.versionPanic)
+	}
 	if f.versionErr != nil {
 		return nil, f.versionErr
 	}
@@ -177,21 +182,46 @@ func (f *fakeExecutions) Events(context.Context, string, string) ([]domain.Event
 
 // fakeQueue entrega un único claim y registra cómo lo cierra el motor.
 type fakeQueue struct {
-	claim       *domain.Claim
-	claimErr    error
-	leaseUntil  time.Time
-	outputs     map[string]json.RawMessage
-	outputsErr  error
-	writeErr    error // lo devuelven Complete, Fail y CancelClaimed
+	claim      *domain.Claim
+	claimErr   error
+	leaseUntil time.Time
+	outputs    map[string]json.RawMessage
+	outputsErr error
+	writeErr   error // lo devuelven Complete, Fail y CancelClaimed
+	// Como Postgres, las escrituras con el contexto cancelado fallan sin
+	// registrar nada (ver write).
 	completeErr error // solo Complete
 	completions []domain.Completion
 	failures    []domain.Failure
-	cancelled   int
+	cancelled   []json.RawMessage // el input de cada CancelClaimed
 	reaped      struct {
 		now         time.Time
 		maxAttempts int
 		limit       int
 	}
+
+	// ExecutionStatus lo llama el vigilante de cancelación desde otra
+	// goroutine: status decide la respuesta según el número de llamada
+	// (desde 1); nil responde RUNNING.
+	mu          sync.Mutex
+	status      func(call int) (domain.Status, error)
+	statusCalls int
+}
+
+func (q *fakeQueue) ExecutionStatus(context.Context, string) (domain.Status, error) {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	q.statusCalls++
+	if q.status == nil {
+		return domain.StatusRunning, nil
+	}
+	return q.status(q.statusCalls)
+}
+
+func (q *fakeQueue) statusReads() int {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	return q.statusCalls
 }
 
 func (q *fakeQueue) RecoverExpiredLeases(_ context.Context, now time.Time, maxAttempts, limit int) (int, error) {
@@ -206,9 +236,18 @@ func (q *fakeQueue) Claim(_ context.Context, _ string, _, leaseUntil time.Time) 
 	return c, q.claimErr
 }
 
-func (q *fakeQueue) Complete(_ context.Context, _ domain.Claim, done domain.Completion) error {
-	if q.writeErr != nil {
-		return q.writeErr
+// write es lo que comparten las escrituras: un contexto cancelado o writeErr
+// hacen fallar la escritura.
+func (q *fakeQueue) write(ctx context.Context) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	return q.writeErr
+}
+
+func (q *fakeQueue) Complete(ctx context.Context, _ domain.Claim, done domain.Completion) error {
+	if err := q.write(ctx); err != nil {
+		return err
 	}
 	if q.completeErr != nil {
 		return q.completeErr
@@ -217,24 +256,42 @@ func (q *fakeQueue) Complete(_ context.Context, _ domain.Claim, done domain.Comp
 	return nil
 }
 
-func (q *fakeQueue) Fail(_ context.Context, _ domain.Claim, f domain.Failure) error {
-	if q.writeErr != nil {
-		return q.writeErr
+func (q *fakeQueue) Fail(ctx context.Context, _ domain.Claim, f domain.Failure) error {
+	if err := q.write(ctx); err != nil {
+		return err
 	}
 	q.failures = append(q.failures, f)
 	return nil
 }
 
-func (q *fakeQueue) CancelClaimed(context.Context, domain.Claim, time.Time) error {
-	if q.writeErr != nil {
-		return q.writeErr
+func (q *fakeQueue) CancelClaimed(ctx context.Context, _ domain.Claim, input json.RawMessage, _ time.Time) error {
+	if err := q.write(ctx); err != nil {
+		return err
 	}
-	q.cancelled++
+	q.cancelled = append(q.cancelled, input)
 	return nil
 }
 
 func (q *fakeQueue) SucceededOutputs(context.Context, string) (map[string]json.RawMessage, error) {
 	return q.outputs, q.outputsErr
+}
+
+// fakeHTTP registra los requests y devuelve resp/err, o lo que decida do.
+type fakeHTTP struct {
+	requests []OutboundRequest
+	deadline time.Time // la del contexto del último request
+	resp     OutboundResponse
+	err      error
+	do       func(ctx context.Context) (OutboundResponse, error)
+}
+
+func (h *fakeHTTP) Do(ctx context.Context, req OutboundRequest) (OutboundResponse, error) {
+	h.requests = append(h.requests, req)
+	h.deadline, _ = ctx.Deadline()
+	if h.do != nil {
+		return h.do(ctx)
+	}
+	return h.resp, h.err
 }
 
 // fakeWebhooks guarda a lo sumo un webhook, como la tabla (uno por workflow).

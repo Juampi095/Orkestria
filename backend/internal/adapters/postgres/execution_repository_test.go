@@ -5,7 +5,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"reflect"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -282,7 +284,7 @@ func TestExecutionRepositoryRetryWaitsUntilAvailable(t *testing.T) {
 		t.Fatalf("node %s, job %s", n.Status, f.jobStatus(t, n.ID))
 	}
 	var stored execution.NodeError
-	if err := json.Unmarshal(n.Error, &stored); err != nil || stored != *nodeErr {
+	if err := json.Unmarshal(n.Error, &stored); err != nil || !reflect.DeepEqual(stored, *nodeErr) {
 		t.Errorf("stored error = %s (%v)", n.Error, err)
 	}
 	if early := f.claim(t, "w1", retryAt.Add(-time.Millisecond)); early != nil {
@@ -608,6 +610,48 @@ func TestExecutionRepositoryRecoverExpiredLeases(t *testing.T) {
 	})
 }
 
+// Un job que no se puede recuperar (acá, porque su ejecución ya terminó: un
+// estado que solo un bug dejaría) no frena al resto. Antes, su error abortaba
+// la pasada y, como es el lease más viejo, todas las pasadas siguientes
+// empezaban y terminaban en él.
+func TestExecutionRepositoryRecoverSkipsPoisonedJob(t *testing.T) {
+	f := newExecutionFixture(t)
+	ctx := context.Background()
+
+	poisoned := f.start(t, repoNow)
+	poisonedClaim := f.mustClaim(t, "w1", repoNow)
+	if _, err := f.pool.Exec(ctx,
+		`UPDATE workflow_executions SET status = 'FAILED', finished_at = $2 WHERE id = $1`, poisoned, repoNow); err != nil {
+		t.Fatalf("poison execution: %v", err)
+	}
+	healthy := f.start(t, repoNow)
+	healthyClaim := f.mustClaim(t, "w1", repoNow.Add(time.Second)) // lease más nuevo: va después
+
+	for pass := 1; pass <= 2; pass++ {
+		n, err := f.repo.RecoverExpiredLeases(ctx, repoNow.Add(2*testLease), execution.DefaultMaxAttempts, 10)
+		if err == nil || !strings.Contains(err.Error(), poisonedClaim.JobID) {
+			t.Errorf("pass %d: err = %v, want the poisoned job's error", pass, err)
+		}
+		want := 1
+		if pass == 2 {
+			want = 0 // el sano ya se recuperó; el venenoso sigue fallando
+		}
+		if n != want {
+			t.Errorf("pass %d: recovered %d, want %d", pass, n, want)
+		}
+	}
+	if st := f.jobStatus(t, healthyClaim.NodeExecutionID); st != execution.JobQueued {
+		t.Errorf("healthy job %s, want QUEUED", st)
+	}
+	if node := f.nodes(t, healthy)[0]; node.Status != execution.NodeRetryWait {
+		t.Errorf("healthy node %s, want RETRY_WAIT", node.Status)
+	}
+	// El venenoso queda como estaba: nada a medio escribir.
+	if st := f.jobStatus(t, poisonedClaim.NodeExecutionID); st != execution.JobRunning {
+		t.Errorf("poisoned job %s, want RUNNING", st)
+	}
+}
+
 func TestExecutionRepositoryRequestCancel(t *testing.T) {
 	f := newExecutionFixture(t)
 	ctx := context.Background()
@@ -662,12 +706,34 @@ func TestExecutionRepositoryRequestCancel(t *testing.T) {
 		c := f.mustClaim(t, "w1", repoNow)
 		cancel(t, id, repoNow)
 		retryAt := repoNow.Add(time.Second)
-		if err := f.repo.Fail(ctx, c, execution.Failure{Error: execution.RetryableError("timeout", "t"), RetryAt: &retryAt, Now: repoNow}); err != nil {
+		failure := execution.Failure{Input: json.RawMessage(`{"url": "x"}`), Error: execution.RetryableError("timeout", "t"), RetryAt: &retryAt, Now: repoNow}
+		if err := f.repo.Fail(ctx, c, failure); err != nil {
 			t.Fatalf("fail: %v", err)
 		}
 		n := f.nodes(t, id)[0]
 		if e := f.get(t, id); e.Status != execution.StatusCancelled || n.Status != execution.NodeCancelled || n.Error == nil {
 			t.Errorf("execution %s, node %+v", e.Status, n)
+		}
+		assertSameJSON(t, "input", n.Input, `{"url": "x"}`)
+	})
+
+	t.Run("a node cut in flight is cancelled with the input it used", func(t *testing.T) {
+		id := f.start(t, repoNow)
+		c := f.mustClaim(t, "w1", repoNow)
+		cancel(t, id, repoNow)
+		if st, err := f.repo.ExecutionStatus(ctx, id); err != nil || st != execution.StatusCancelRequested {
+			t.Fatalf("ExecutionStatus = %s, %v; want CANCEL_REQUESTED", st, err)
+		}
+		if err := f.repo.CancelClaimed(ctx, c, json.RawMessage(`{"method": "POST"}`), repoNow.Add(time.Second)); err != nil {
+			t.Fatalf("cancel claimed: %v", err)
+		}
+		n := f.nodes(t, id)[0]
+		if e := f.get(t, id); e.Status != execution.StatusCancelled || n.Status != execution.NodeCancelled || n.Error != nil {
+			t.Errorf("execution %s, node %+v; want both cancelled, without an error", e.Status, n)
+		}
+		assertSameJSON(t, "input", n.Input, `{"method": "POST"}`)
+		if st := f.jobStatus(t, n.ID); st != execution.JobCompleted {
+			t.Errorf("job %s, want COMPLETED", st)
 		}
 	})
 
@@ -700,7 +766,7 @@ func TestExecutionRepositoryRequestCancel(t *testing.T) {
 		if c.Execution.Status != execution.StatusCancelRequested {
 			t.Fatalf("claim sees %s", c.Execution.Status)
 		}
-		if err := f.repo.CancelClaimed(ctx, c, repoNow); err != nil {
+		if err := f.repo.CancelClaimed(ctx, c, nil, repoNow); err != nil {
 			t.Fatalf("cancel claimed: %v", err)
 		}
 		if e := f.get(t, id); e.Status != execution.StatusCancelled {
@@ -711,7 +777,7 @@ func TestExecutionRepositoryRequestCancel(t *testing.T) {
 	t.Run("cancelling a claimed job needs a cancel request", func(t *testing.T) {
 		id := f.start(t, repoNow)
 		c := f.mustClaim(t, "w1", repoNow)
-		if err := f.repo.CancelClaimed(ctx, c, repoNow); err == nil {
+		if err := f.repo.CancelClaimed(ctx, c, nil, repoNow); err == nil {
 			t.Fatal("expected an error for a running execution without a cancel request")
 		}
 		if e, n := f.get(t, id), f.nodes(t, id)[0]; e.Status != execution.StatusRunning || n.Status != execution.NodeRunning {
@@ -850,5 +916,19 @@ func TestExecutionRepositoryList(t *testing.T) {
 				t.Errorf("got %v, want %v", got, tt.want)
 			}
 		})
+	}
+}
+
+func TestExecutionRepositoryExecutionStatus(t *testing.T) {
+	f := newExecutionFixture(t)
+	ctx := context.Background()
+	id := f.start(t, repoNow)
+	if st, err := f.repo.ExecutionStatus(ctx, id); err != nil || st != execution.StatusQueued {
+		t.Errorf("ExecutionStatus = %s, %v; want QUEUED", st, err)
+	}
+	for _, unknown := range []string{"nope", ids.NewUUID()} {
+		if _, err := f.repo.ExecutionStatus(ctx, unknown); !errors.Is(err, execution.ErrExecutionNotFound) {
+			t.Errorf("ExecutionStatus(%s) err = %v, want ErrExecutionNotFound", unknown, err)
+		}
 	}
 }

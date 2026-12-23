@@ -106,7 +106,7 @@ The public demo will use fictional data, fixed sample workflows, controlled endp
 
 ## Local development
 
-> The backend exposes authentication, workflow authoring (create, version, publish, pause, resume, archive) and execution (manual runs, webhooks, history, cancellation) over HTTP. In this milestone workflows can use the manual and webhook triggers, `data.transform` and `logic.condition`; `action.http`, the AI nodes, the visual editor and MCP come in later milestones, and the frontend is still an empty shell.
+> The backend exposes authentication, workflow authoring (create, version, publish, pause, resume, archive) and execution (manual runs, webhooks, history, cancellation) over HTTP. Workflows can use the manual and webhook triggers, `data.transform`, `logic.condition` and `action.http`; the visual editor is in progress (Milestone 3), the AI nodes and MCP come in Milestone 4, and the frontend is still an empty shell.
 
 ### Prerequisites
 
@@ -253,6 +253,17 @@ curl -s -i -X POST "http://localhost:8080$HOOK_PATH?source=crm" \
 - An unknown endpoint and a wrong or missing secret both answer `404 webhook_not_found`. Each client IP may send a burst of 60 requests, then 1 per second (`429` with `Retry-After`).
 - Only `ACTIVE` workflows run (`409 workflow_not_active`); a run that started before a pause finishes. Executions are at-least-once: after a worker crash a node may run again, so design side effects to tolerate it.
 
+#### Calling other services: `action.http`
+
+An `action.http` node sends a request and passes `{status_code, headers, body}` to the next node. Every attempt carries an `Idempotency-Key` header with the node execution id, the same on retries, so the receiving service can recognize a repeat.
+
+- Only public addresses on ports 80, 443, 8080 and 8443 can be called; loopback, private networks and cloud metadata addresses are blocked after DNS resolution (`http_destination_blocked`). To call a mock service during development, list its range in `HTTP_EGRESS_ALLOWED_CIDRS`.
+- Credentials cannot be stored in a workflow yet: headers or query parameters that look like one (`Authorization`, `X-Api-Key`, `?token=`) are rejected when you publish. Encrypted connections come in Milestone 3.5.
+- `GET`, `PUT` and `DELETE` are retried on network errors, timeouts and `408`/`429`/`502`/`503`/`504`; `POST` and `PATCH` never are. Redirects are not followed. A `GET` cannot have a body (rejected when you publish). A non-`2xx` response fails the node, and its error shows the status and the first 256 bytes of the body.
+- Cancelling the execution interrupts a request in flight within about 2 seconds.
+
+The full rules are in the [Architecture Specification](docs/architecture/architecture-spec.md#milestone-3-2026-12-22).
+
 ### Database migrations
 
 Schema changes are versioned SQL files in `backend/internal/adapters/postgres/migrations/`, applied with [goose](https://github.com/pressly/goose) and embedded in the backend binary. Each migration runs in its own transaction, and a PostgreSQL advisory lock prevents two processes from migrating at once.
@@ -270,6 +281,7 @@ Schema changes are versioned SQL files in `backend/internal/adapters/postgres/mi
 | `LOG_LEVEL` | `info` | `debug`, `info`, `warn` or `error` (JSON logs) |
 | `SHUTDOWN_TIMEOUT` | `10s` | Grace period for in-flight requests and execution jobs on shutdown |
 | `WORKER_CONCURRENCY` | `2` | Execution workers inside the API process (0–8). `0` turns the worker off, for example to run API-only instances |
+| `HTTP_EGRESS_ALLOWED_CIDRS` | — (none) | Comma-separated non-public CIDR ranges that `action.http` nodes may call, for development (for example a mock service on the Compose network). Ports stay limited to 80, 443, 8080 and 8443; `/0` ranges are rejected, and the API logs a warning at startup when any range is set |
 | `JWT_SIGNING_KEY` | — (required by the API) | HMAC key that signs access tokens; at least 32 random bytes. Never logged. Not needed by `migrate` or `bootstrap` |
 | `AUTH_TOKEN_TTL` | `30m` | Lifetime of each access token |
 | `AUTH_MAX_SESSION` | `8h` | Maximum time since login; after it, renewing fails and the user must log in again |
@@ -294,7 +306,7 @@ Schema changes are versioned SQL files in `backend/internal/adapters/postgres/mi
 
 ## Current implementation milestones
 
-See the [Architecture Specification](docs/architecture/architecture-spec.md#15-implementation-order) for the complete milestone plan. Milestones 0 (repository foundation) and 1 (domain and workflow authoring) are complete. Milestone 1.5 (authentication and the workflow API, see [ADR-011](docs/architecture/decisions/ADR-011-defer-authentication-from-m1.md)) is complete. Milestone 2 (execution engine: durable queue, worker, manual and webhook triggers, transform and condition nodes, execution history and cancellation, see [ADR-014](docs/architecture/decisions/ADR-014-durable-execution-queue-and-webhooks.md)) is complete pending its pull request. Next is Milestone 3 (HTTP integration and the visual editor).
+See the [Architecture Specification](docs/architecture/architecture-spec.md#15-implementation-order) for the complete milestone plan. Milestones 0 (repository foundation) and 1 (domain and workflow authoring) are complete. Milestone 1.5 (authentication and the workflow API, see [ADR-011](docs/architecture/decisions/ADR-011-defer-authentication-from-m1.md)) is complete. Milestone 2 (execution engine: durable queue, worker, manual and webhook triggers, transform and condition nodes, execution history and cancellation, see [ADR-014](docs/architecture/decisions/ADR-014-durable-execution-queue-and-webhooks.md)) is complete. Milestone 3 (HTTP integration and the visual editor) is in progress: the SSRF-safe `action.http` node is implemented; the React editor and execution views are next.
 
 ## License
 

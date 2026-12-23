@@ -5,7 +5,9 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net/netip"
 	"strconv"
+	"strings"
 	"time"
 )
 
@@ -44,6 +46,11 @@ type Config struct {
 	MaxSession      time.Duration
 	// WorkerConcurrency es la cantidad de workers del motor; 0 = ninguno.
 	WorkerConcurrency int
+	// HTTPEgressAllowedCIDRs son excepciones a la protección SSRF de los
+	// action.http (ADR-010): rangos privados a los que sí se puede llamar,
+	// por ejemplo un servicio de prueba en la red de Docker Compose. Vacío
+	// por defecto; no abre puertos.
+	HTTPEgressAllowedCIDRs []netip.Prefix
 }
 
 // LoadBase construye la configuración común a partir de getenv.
@@ -71,6 +78,7 @@ func Load(getenv func(string) string) (Config, error) {
 		MaxSession:      positiveDuration(getenv, "AUTH_MAX_SESSION", defaultMaxSession, &errs),
 		WorkerConcurrency: intInRange(getenv, "WORKER_CONCURRENCY",
 			defaultWorkerConcurrency, 0, maxWorkerConcurrency, &errs),
+		HTTPEgressAllowedCIDRs: cidrList(getenv, "HTTP_EGRESS_ALLOWED_CIDRS", &errs),
 	}
 	if v := getenv("HTTP_ADDR"); v != "" {
 		cfg.HTTPAddr = v
@@ -128,4 +136,29 @@ func intInRange(getenv func(string) string, name string, def, lo, hi int, errs *
 		return def
 	}
 	return n
+}
+
+// cidrList lee una lista opcional de rangos CIDR separados por comas. Cada
+// rango se normaliza a su red (10.1.2.3/8 queda 10.0.0.0/8). Un rango /0
+// abarca todas las direcciones: como excepción a la protección SSRF la
+// apagaría entera, así que se rechaza en vez de tomarse como un descuido.
+func cidrList(getenv func(string) string, name string, errs *[]error) []netip.Prefix {
+	v := getenv(name)
+	if strings.TrimSpace(v) == "" {
+		return nil
+	}
+	var prefixes []netip.Prefix
+	for item := range strings.SplitSeq(v, ",") {
+		item = strings.TrimSpace(item)
+		p, err := netip.ParsePrefix(item)
+		switch {
+		case err != nil:
+			*errs = append(*errs, fmt.Errorf("%s: %q is not a CIDR range (example: 172.16.0.0/12)", name, item))
+		case p.Bits() == 0:
+			*errs = append(*errs, fmt.Errorf("%s: %q would allow every address; list only the ranges you need", name, item))
+		default:
+			prefixes = append(prefixes, p.Masked())
+		}
+	}
+	return prefixes
 }
