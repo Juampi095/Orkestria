@@ -49,7 +49,8 @@ a {
 
 button,
 input,
-select {
+select,
+textarea {
   padding: var(--space-2) var(--space-3);
   border: 1px solid var(--color-border);
   border-radius: var(--radius);
@@ -67,6 +68,12 @@ button:disabled {
   opacity: 0.6;
 }
 
+button.danger {
+  border-color: var(--color-danger);
+  background: var(--color-danger);
+  color: #fff;
+}
+
 button.primary {
   border-color: var(--color-accent);
   background: var(--color-accent);
@@ -81,6 +88,18 @@ button.primary {
 .field {
   display: grid;
   gap: 0.25rem;
+}
+
+.form {
+  display: grid;
+  gap: var(--space-4);
+}
+
+.actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: var(--space-2);
 }
 
 .notice {

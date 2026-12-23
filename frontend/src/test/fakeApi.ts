@@ -14,7 +14,16 @@ export function stubApi(handlers: Record<string, Handler>) {
   return fetchStub;
 }
 
-export function errorResponse(status: number, code: string, headers?: HeadersInit): Response {
-  const error = { code, message: `message of ${code}`, request_id: 'req-1' };
+interface ErrorOptions {
+  headers?: HeadersInit;
+  details?: { code: string; path?: string; message: string }[];
+}
+
+export function errorResponse(
+  status: number,
+  code: string,
+  { headers, details }: ErrorOptions = {},
+): Response {
+  const error = { code, message: `message of ${code}`, request_id: 'req-1', details };
   return Response.json({ error }, { status, headers });
 }

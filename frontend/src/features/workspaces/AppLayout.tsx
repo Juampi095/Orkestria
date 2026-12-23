@@ -1,9 +1,9 @@
-import { Link, Navigate, useNavigate, useParams } from 'react-router';
+import { Link, Navigate, Outlet, useNavigate, useParams } from 'react-router';
 import { endSession } from '../../api/session';
 import { ErrorNotice } from '../../components/ErrorNotice';
 import { useCurrentUser } from '../auth/queries';
 import styles from './AppLayout.module.css';
-import { WorkspaceHome } from './WorkspaceHome';
+import type { Workspace } from './useWorkspace';
 import { workspacePath } from './workspacePath';
 
 /**
@@ -64,7 +64,8 @@ export function AppLayout() {
       </header>
       <main className={styles.content}>
         {workspace ? (
-          <WorkspaceHome workspace={workspace} />
+          // La clave descarta el estado de la pantalla (diálogos, errores) al cambiar de workspace.
+          <Outlet key={workspace.id} context={workspace satisfies Workspace} />
         ) : workspaceId ? (
           <div className="notice">
             <h1>Workspace not found</h1>

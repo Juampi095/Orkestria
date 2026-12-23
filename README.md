@@ -106,7 +106,7 @@ The public demo will use fictional data, fixed sample workflows, controlled endp
 
 ## Local development
 
-> The backend exposes authentication, workflow authoring (create, version, publish, pause, resume, archive) and execution (manual runs, webhooks, history, cancellation) over HTTP. Workflows can use the manual and webhook triggers, `data.transform`, `logic.condition` and `action.http`; the visual editor is in progress (Milestone 3), the AI nodes and MCP come in Milestone 4, and the frontend can only sign in and choose a workspace so far.
+> The backend exposes authentication, workflow authoring (create, version, publish, pause, resume, archive) and execution (manual runs, webhooks, history, cancellation) over HTTP. Workflows can use the manual and webhook triggers, `data.transform`, `logic.condition` and `action.http`; the visual editor is in progress (Milestone 3), the AI nodes and MCP come in Milestone 4, and the frontend covers sign-in, workspace selection and the workflow dashboard so far.
 
 ### Prerequisites
 
@@ -308,7 +308,7 @@ Schema changes are versioned SQL files in `backend/internal/adapters/postgres/mi
 
 ## Current implementation milestones
 
-See the [Architecture Specification](docs/architecture/architecture-spec.md#15-implementation-order) for the complete milestone plan. Milestones 0 (repository foundation) and 1 (domain and workflow authoring) are complete. Milestone 1.5 (authentication and the workflow API, see [ADR-011](docs/architecture/decisions/ADR-011-defer-authentication-from-m1.md)) is complete. Milestone 2 (execution engine: durable queue, worker, manual and webhook triggers, transform and condition nodes, execution history and cancellation, see [ADR-014](docs/architecture/decisions/ADR-014-durable-execution-queue-and-webhooks.md)) is complete. Milestone 3 (HTTP integration and the visual editor) is in progress: the SSRF-safe `action.http` node is implemented; the frontend has sign-in and workspace selection, and the dashboard, editor and execution views are next.
+See the [Architecture Specification](docs/architecture/architecture-spec.md#15-implementation-order) for the complete milestone plan. Milestones 0 (repository foundation) and 1 (domain and workflow authoring) are complete. Milestone 1.5 (authentication and the workflow API, see [ADR-011](docs/architecture/decisions/ADR-011-defer-authentication-from-m1.md)) is complete. Milestone 2 (execution engine: durable queue, worker, manual and webhook triggers, transform and condition nodes, execution history and cancellation, see [ADR-014](docs/architecture/decisions/ADR-014-durable-execution-queue-and-webhooks.md)) is complete. Milestone 3 (HTTP integration and the visual editor) is in progress: the SSRF-safe `action.http` node is implemented; the frontend has sign-in, workspace selection and the workflow dashboard, and the editor and execution views are next.
 
 ## License
 

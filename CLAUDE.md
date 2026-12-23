@@ -52,7 +52,9 @@ Frontend — layout objetivo en spec §13 (`src/app`, `features/*`, `components`
 
 - `src/api` — acceso al API: `schema.gen.ts` (generado con `make openapi-types`, no se edita; CI falla si no coincide con el contrato), `client.ts` (openapi-fetch; agrega el token, cierra la sesión ante un 401 del token vigente; `unwrap` devuelve los datos o lanza `ApiError`), `errors.ts` y `session.ts` (token en `sessionStorage`).
 - `src/app` — rutas, `QueryClient` y estilos globales con los tokens de diseño (`global.css`); los estilos propios de cada componente van en CSS Modules.
-- `src/features/auth` — login, guarda de rutas y renovación del token. `src/features/workspaces` — layout y workspace activo, que sale de la URL (`/w/:workspaceId`).
+- `src/features/auth` — login, guarda de rutas y renovación del token. `src/features/workspaces` — layout y workspace activo, que sale de la URL (`/w/:workspaceId`) y las pantallas leen con `useWorkspace`.
+- `src/features/workflows` — dashboard: lista paginada, crear, pausar, reanudar y archivar. `permissions.ts` solo decide qué botones se muestran; los permisos los aplica el API.
+- `src/components` — piezas compartidas (`Dialog` sobre `<dialog>` nativo, `ErrorNotice`).
 - Datos del servidor en TanStack Query, no en estado propio. Tests por comportamiento, con `src/test/fakeApi.ts` en lugar de `fetch`. En desarrollo Vite reenvía `/api` (sin CORS hasta M5).
 
 ## Comandos

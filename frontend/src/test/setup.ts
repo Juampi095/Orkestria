@@ -2,6 +2,14 @@ import { cleanup } from '@testing-library/react';
 import { afterEach, vi } from 'vitest';
 import { endSession } from '../api/session';
 
+// jsdom no implementa showModal ni close; alcanza con reflejar si el diálogo está abierto.
+HTMLDialogElement.prototype.showModal = function () {
+  this.open = true;
+};
+HTMLDialogElement.prototype.close = function () {
+  this.open = false;
+};
+
 // Sin `globals: true` en Vitest, Testing Library no puede registrar su limpieza automática.
 // Desmontamos explícitamente después de cada test para que el DOM no se filtre entre tests.
 afterEach(() => {
