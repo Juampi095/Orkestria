@@ -23,8 +23,13 @@ const authentication: Middleware = {
   },
 };
 
+const baseUrl = window.location.origin;
+
+/** Full URL of an API path, to give to someone who calls it from outside. */
+export const apiUrl = (path: string) => new URL(path, baseUrl).href;
+
 export const api = createClient<paths>({
-  baseUrl: window.location.origin,
+  baseUrl,
   // Se resuelve en cada llamada para que los tests puedan reemplazar fetch.
   fetch: (request) => globalThis.fetch(request),
 });

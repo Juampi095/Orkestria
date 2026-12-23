@@ -254,6 +254,7 @@ export function WorkflowEditor({
           {selectedNode && selected.length === 1 ? (
             <NodePanel
               key={selectedNode.id}
+              workflowId={workflow.id}
               node={selectedNode}
               graph={graph}
               readOnly={readOnly}

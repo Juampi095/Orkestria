@@ -1,0 +1,14 @@
+.copy {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: end;
+  gap: 0.25rem var(--space-2);
+}
+
+.copy input {
+  width: 100%;
+}
+
+.copy p {
+  grid-column: 1 / -1;
+}
