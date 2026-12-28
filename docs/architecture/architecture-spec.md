@@ -357,7 +357,7 @@ Orkestria provides a stable idempotency key per NodeExecution and may pass it to
 - Maximum edges: 30.
 - Maximum workflow runtime: 10 minutes.
 - Default HTTP node timeout: 10 seconds; hard max 15 seconds.
-- AI node timeout: 30 seconds.
+- AI node timeout: 25 seconds, below the 30-second node deadline (§17, Milestone 4).
 - Maximum webhook body: 256 KiB.
 - Maximum HTTP response body: 1 MiB.
 - Maximum expression depth: 5.
@@ -801,7 +801,7 @@ Decided while implementing the execution engine. The queue, leases, cancellation
 - `final_output` is the output of the last node that ran on the selected path.
 - `received_at` in a trigger's output is the moment the execution was created, not when a worker picked it up.
 - `node_executions.input_data` stores only what is useful to debug: a condition records its evaluated `{left, right}`; triggers and transforms store `{}`.
-- Node types without a runner fail permanently with `unsupported_node`: `ai.*` until Milestone 4 (`action.http` runs since Milestone 3). An infrastructure error while processing a node is a retryable `internal_error` with a generic message. A malformed stored definition is `invalid_definition`, and a trigger payload that does not decode is `invalid_trigger_payload`.
+- Node types without a runner fail permanently with `unsupported_node`. Since Milestone 4 every node type has one. An infrastructure error while processing a node is a retryable `internal_error` with a generic message. A malformed stored definition is `invalid_definition`, and a trigger payload that does not decode is `invalid_trigger_payload`.
 - The stable idempotency key for a node (§5.5) is its NodeExecution id. Since Milestone 3, `action.http` sends it as the `Idempotency-Key` header, the same on every attempt.
 - A worker's id is the host name plus a random 8-character suffix and its index, so two processes on the same host never share an id and cannot satisfy each other's fencing.
 - Jobs already running are not cancelled when the process receives a shutdown signal. They finish or are recovered by the reaper (ADR-014).
@@ -848,3 +848,16 @@ Decided while implementing the HTTP action and the user interface.
 - **Following an execution:** the history and the detail are polled every 2 seconds while something is unfinished, and not at all afterwards. New webhook executions appear on refresh. Streaming is not needed at this scale. The run dialog cannot be closed while its request is in progress: closing it would not stop the execution.
 - **Webhook secret:** it is shown once, in the dialog that creates or replaces it, and is never cached or stored. The page is blocked while it is being created, because leaving the panel would lose the only copy.
 - **Accessibility:** the target is WCAG 2.2 AA, from 360 px wide. Everything can be done with the keyboard, including connecting nodes (from the panel of the selected node). Once the app has loaded, an action must not lose the keyboard focus: a button that becomes unavailable under the focus uses `aria-disabled` (`ActionButton`), and what goes away hands the focus to something that stays.
+
+### Milestone 4 (2026-12-28, in progress)
+
+**AI nodes** (validation of the result in `backend/internal/domain/workflow/ai.go`, runner in `backend/internal/application/execution/ai.go`)
+
+- **Untrusted output:** a provider returns the model's raw answer and the domain validates it, so every provider goes through the same rules. Keys that were not asked for are dropped; a wrong type, an unknown category, a confidence outside `[0,1]` or JSON that cannot be stored fails the node with `ai_invalid_output`, without a retry. A `rationale` over 1,000 characters is cut, because it is only informative.
+- **Input:** text is sent as it is and any other value as JSON, at most 32 KiB (`input_too_large`). An input that resolves to `null` or blank text fails with `empty_input` without calling the model, which would answer anyway by making something up. Use a condition with `exists` before the node when the value is optional.
+- **`ai.extract`:** `data` always has every configured field, with `null` for those the model did not find (absent, `null` or blank text). `missing_fields` lists only the required ones. A missing required field does not fail the node: the workflow decides with a condition.
+- **Confidence** is the model's own estimate, not a calibrated probability.
+- **Timeout and retries:** each call is cut after 25 seconds, so a slow model ends as `ai_timeout` instead of the engine's generic deadline. `ai_timeout`, `ai_rate_limited` and `ai_unavailable` are retried with the default policy; `ai_rejected` is permanent. The cause goes to the logs, never to the history.
+- **History:** the node's input records the text sent and the `provider` and `model` that answered, so a simulated answer can be told from a real one.
+- **Cancellation:** a running AI call is interrupted when its execution is cancelled (ADR-014).
+- **Mock provider:** deterministic and offline. It looks for the category name or for `field: value` in the text, and its rationale says that the answer is simulated.

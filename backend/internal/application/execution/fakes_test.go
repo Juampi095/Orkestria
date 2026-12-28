@@ -294,6 +294,38 @@ func (h *fakeHTTP) Do(ctx context.Context, req OutboundRequest) (OutboundRespons
 	return h.resp, h.err
 }
 
+// fakeAI registra la última tarea y devuelve raw/err, o lo que decida do.
+type fakeAI struct {
+	calls    int
+	classify workflow.ClassifyTask
+	extract  workflow.ExtractTask
+	deadline time.Time
+	raw      string
+	err      error
+	do       func(ctx context.Context) error
+}
+
+func (a *fakeAI) Info() AIModel { return AIModel{Provider: "fake", Model: "fake-1"} }
+
+func (a *fakeAI) Classify(ctx context.Context, task workflow.ClassifyTask) ([]byte, error) {
+	a.classify = task
+	return a.answer(ctx)
+}
+
+func (a *fakeAI) Extract(ctx context.Context, task workflow.ExtractTask) ([]byte, error) {
+	a.extract = task
+	return a.answer(ctx)
+}
+
+func (a *fakeAI) answer(ctx context.Context) ([]byte, error) {
+	a.calls++
+	a.deadline, _ = ctx.Deadline()
+	if a.do != nil {
+		return nil, a.do(ctx)
+	}
+	return []byte(a.raw), a.err
+}
+
 // fakeWebhooks guarda a lo sumo un webhook, como la tabla (uno por workflow).
 type fakeWebhooks struct {
 	endpoint  *domain.WebhookEndpoint

@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Juampi095/Orkestria/backend/internal/adapters/ai/mock"
 	"github.com/Juampi095/Orkestria/backend/internal/adapters/egress"
 	"github.com/Juampi095/Orkestria/backend/internal/adapters/postgres"
 	"github.com/Juampi095/Orkestria/backend/internal/adapters/worker"
@@ -65,7 +66,7 @@ func testHTTPClient() *egress.Doer {
 func (e *workerEnv) runWorker(concurrency int) {
 	ctx, cancel := context.WithCancel(context.Background())
 	logger := slog.New(slog.DiscardHandler)
-	processors, reaper := newEngines(concurrency, e.pool, e.http, logger)
+	processors, reaper := newEngines(concurrency, e.pool, e.http, mock.Provider{}, logger)
 	done := make(chan struct{})
 	go func() {
 		worker.Run(ctx, logger, processors, reaper, worker.Config{

@@ -22,7 +22,7 @@ const (
 	// worker tomó su trigger (el tiempo en cola antes de empezar no cuenta).
 	MaxRuntime = 10 * time.Minute
 	// MaxNodeDuration acota cuánto corre un nodo, lecturas incluidas: el
-	// mayor timeout de un nodo es 30 s (ai.*, spec §5.6), y el margen hasta
+	// mayor timeout de un nodo es AITimeout (25 s), y el margen hasta
 	// LeaseDuration queda para registrar el resultado antes de que otro
 	// worker pueda retomar el job.
 	MaxNodeDuration = 30 * time.Second
@@ -75,6 +75,7 @@ type EngineDependencies struct {
 	Queue      JobQueue
 	Versions   VersionReader
 	HTTP       HTTPClient
+	AI         AIProvider
 	WorkerID   string
 	Now        func() time.Time
 	Jitter     func() float64
@@ -271,9 +272,9 @@ func (e *Engine) run(ctx context.Context, c domain.Claim) (step, error) {
 
 // doesIO dice si el nodo espera a un servicio externo y vale la pena poder
 // cortarlo en vuelo. Los nodos puros terminan en milisegundos: se cancelan al
-// cerrarse, como en M2. ai.* se suma en M4.
+// cerrarse, como en M2.
 func doesIO(t workflow.NodeType) bool {
-	return t == workflow.NodeActionHTTP
+	return t == workflow.NodeActionHTTP || t == workflow.NodeAIClassify || t == workflow.NodeAIExtract
 }
 
 // watchCancellation devuelve un contexto hijo de ctx que se corta con la causa
@@ -362,9 +363,21 @@ func (e *Engine) runNode(ctx context.Context, c domain.Claim, node workflow.Node
 			return nodeResult{}, err
 		}
 		return e.runHTTP(ctx, c, node, out)
+	case workflow.NodeAIClassify:
+		out, err := e.outputs(ctx, x.ID)
+		if err != nil {
+			return nodeResult{}, err
+		}
+		return e.runClassify(ctx, c, node, out)
+	case workflow.NodeAIExtract:
+		out, err := e.outputs(ctx, x.ID)
+		if err != nil {
+			return nodeResult{}, err
+		}
+		return e.runExtract(ctx, c, node, out)
 	default:
-		// ai.* llega en M4. Mientras tanto, una versión publicada que lo use
-		// falla en ese nodo, sin reintentos.
+		// Un tipo que está en el registry del dominio pero no acá: falla en
+		// ese nodo, sin reintentos.
 		return nodeResult{}, domain.PermanentError(CodeUnsupportedNode, "node type %s cannot run yet", node.Type)
 	}
 }

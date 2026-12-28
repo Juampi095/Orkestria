@@ -107,7 +107,7 @@ The public demo will use fictional data, fixed sample workflows, controlled endp
 
 ## Local development
 
-> The backend exposes authentication, workflow authoring (create, version, publish, pause, resume, archive) and execution (manual runs, webhooks, history, cancellation) over HTTP. Workflows can use the manual and webhook triggers, `data.transform`, `logic.condition` and `action.http`; the AI nodes and MCP come in Milestone 4. The frontend covers sign-in, workspace selection, the workflow dashboard, the visual editor, webhook setup, manual runs and the execution history with its timeline.
+> The backend exposes authentication, workflow authoring (create, version, publish, pause, resume, archive) and execution (manual runs, webhooks, history, cancellation) over HTTP. Workflows can use the manual and webhook triggers, `data.transform`, `logic.condition`, `action.http`, and `ai.classify` and `ai.extract` with simulated (mock) answers for now; a real AI provider, workflow drafts and MCP come later in Milestone 4. The frontend covers sign-in, workspace selection, the workflow dashboard, the visual editor, webhook setup, manual runs and the execution history with its timeline.
 
 ### Prerequisites
 

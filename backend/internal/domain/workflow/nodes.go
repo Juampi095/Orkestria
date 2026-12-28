@@ -377,7 +377,14 @@ func parseClassifyConfig(raw json.RawMessage, l Limits) ([]locatedExpression, pr
 
 // --- ai.extract ---
 
-var extractFieldTypes = []string{"string", "number", "boolean"}
+// Tipos de dato que puede pedir un campo de ai.extract.
+const (
+	ExtractString  = "string"
+	ExtractNumber  = "number"
+	ExtractBoolean = "boolean"
+)
+
+var extractFieldTypes = []string{ExtractString, ExtractNumber, ExtractBoolean}
 
 // Límites de ai.extract: igual que la instrucción de classify, todo esto
 // termina en el prompt, así que se acota por costo y superficie de injection.
@@ -387,7 +394,8 @@ const (
 	maxExtractDescriptionLength = 500
 )
 
-type extractField struct {
+// ExtractField es un dato que ai.extract le pide al modelo.
+type ExtractField struct {
 	Name        string `json:"name"`
 	Type        string `json:"type"`
 	Description string `json:"description"`
@@ -396,7 +404,7 @@ type extractField struct {
 
 type extractConfig struct {
 	Input  *Expression    `json:"input"`
-	Fields []extractField `json:"fields"`
+	Fields []ExtractField `json:"fields"`
 }
 
 func parseExtractConfig(raw json.RawMessage, l Limits) ([]locatedExpression, problems) {

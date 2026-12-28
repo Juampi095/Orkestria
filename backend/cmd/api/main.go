@@ -17,6 +17,7 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/Juampi095/Orkestria/backend/internal/adapters/ai/mock"
 	"github.com/Juampi095/Orkestria/backend/internal/adapters/egress"
 	"github.com/Juampi095/Orkestria/backend/internal/adapters/httpapi"
 	"github.com/Juampi095/Orkestria/backend/internal/adapters/postgres"
@@ -113,7 +114,7 @@ func run(ctx context.Context, logger *slog.Logger, level *slog.LevelVar) error {
 				slog.Any("http_egress_allowed_cidrs", allowed))
 		}
 		httpClient := egress.NewDoer(egress.NewClient(egress.NewPolicy(cfg.HTTPEgressAllowedCIDRs)))
-		processors, reaper := newEngines(cfg.WorkerConcurrency, pool, httpClient, logger)
+		processors, reaper := newEngines(cfg.WorkerConcurrency, pool, httpClient, mock.Provider{}, logger)
 		wg.Go(func() {
 			worker.Run(ctx, logger, processors, reaper, worker.Config{
 				PollInterval:    workerPollInterval,
@@ -136,7 +137,7 @@ func run(ctx context.Context, logger *slog.Logger, level *slog.LevelVar) error {
 
 // newEngines arma un motor por worker, cada uno con su WorkerID, y uno más
 // para el reaper. Comparten los repositorios: no guardan estado propio.
-func newEngines(concurrency int, pool *pgxpool.Pool, http appexec.HTTPClient, logger *slog.Logger) ([]worker.Processor, worker.Reaper) {
+func newEngines(concurrency int, pool *pgxpool.Pool, http appexec.HTTPClient, ai appexec.AIProvider, logger *slog.Logger) ([]worker.Processor, worker.Reaper) {
 	queue := postgres.NewExecutionRepository(pool)
 	versions := postgres.NewWorkflowRepository(pool)
 	prefix := workerIDPrefix()
@@ -145,6 +146,7 @@ func newEngines(concurrency int, pool *pgxpool.Pool, http appexec.HTTPClient, lo
 			Queue:    queue,
 			Versions: versions,
 			HTTP:     http,
+			AI:       ai,
 			WorkerID: prefix + "-" + suffix,
 			Now:      authoring.SystemNow,
 			Jitter:   rand.Float64,

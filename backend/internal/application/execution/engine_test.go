@@ -17,7 +17,7 @@ import (
 // grafo (eso pasó al publicar), así que hay nodos sueltos para cada escenario.
 //
 //	start -> shape -> check -(true)-> tag     (false: sin edge, la rama termina)
-//	hook, lonely, broken, ai y los action.http: nodos sueltos
+//	hook, lonely, broken, los ai.* y los action.http: nodos sueltos
 const engineDefinition = `{
   "schema_version": "1.0",
   "nodes": [
@@ -38,7 +38,9 @@ const engineDefinition = `{
     {"id": "broken", "type": "data.transform", "config": {"fields": {
       "m": {"kind": "operation", "name": "trim", "args": [{"kind": "literal", "value": 42}]}
     }}},
-    {"id": "ai", "type": "ai.classify", "config": {"input": {"kind": "reference", "node_id": "start", "path": "/payload/email"}, "categories": ["a", "b"]}},
+    {"id": "ai", "type": "ai.classify", "config": {"input": {"kind": "reference", "node_id": "start", "path": "/payload/email"}, "categories": ["sales", "support"]}},
+    {"id": "extract", "type": "ai.extract", "config": {"input": {"kind": "reference", "node_id": "start", "path": "/payload"}, "fields": [
+      {"name": "email", "type": "string", "required": true}, {"name": "budget", "type": "number"}, {"name": "phone", "type": "string", "required": true}]}},
     {"id": "post", "type": "action.http", "config": {"method": "POST", "url": "https://api.example.com/leads",
       "headers": {"X-Source": {"kind": "reference", "node_id": "start", "path": "/trigger_type"},
                   "X-Optional": {"kind": "literal", "value": null}},
@@ -71,6 +73,7 @@ type engineFixture struct {
 	queue    *fakeQueue
 	versions *fakeWorkflows
 	http     *fakeHTTP
+	ai       *fakeAI
 	now      time.Time
 }
 
@@ -97,10 +100,12 @@ func newEngineFixture(t *testing.T, nodeID string, attempt int) *engineFixture {
 		outputs: map[string]json.RawMessage{"start": json.RawMessage(manualStartOutput)},
 	}
 	f.http = &fakeHTTP{resp: OutboundResponse{StatusCode: 200}}
+	f.ai = &fakeAI{}
 	f.engine = NewEngine(EngineDependencies{
 		Queue:    f.queue,
 		Versions: f.versions,
 		HTTP:     f.http,
+		AI:       f.ai,
 		WorkerID: "worker-1",
 		Now:      func() time.Time { return f.now },
 		Jitter:   func() float64 { return jitter },
@@ -271,7 +276,6 @@ func TestProcessNextNodeFailures(t *testing.T) {
 		wantCode string
 	}{
 		{"evaluation error", "broken", "", workflow.EvalCodeTypeMismatch},
-		{"node without runner", "ai", "", CodeUnsupportedNode},
 		{"node missing from the version", "ghost", "", CodeInvalidDefinition},
 		{"unreadable webhook request", "hook", `[1, 2]`, CodeInvalidTriggerPayload},
 	}
