@@ -25,6 +25,9 @@ var (
 	// ErrAIRejected: el proveedor rechazó el pedido y lo volvería a rechazar
 	// (credencial inválida, modelo inexistente, contenido bloqueado).
 	ErrAIRejected = errors.New("AI provider rejected the request")
+	// ErrAIInvalidAnswer: el modelo respondió, pero sin un resultado completo
+	// (se cortó por el límite de salida o vino vacío).
+	ErrAIInvalidAnswer = errors.New("AI provider returned an unusable answer")
 )
 
 // AIProvider es el modelo que usan los nodos ai.* (ADR-007). Classify y
@@ -132,6 +135,8 @@ func aiFailure(err error) *domain.NodeError {
 		return domain.RetryableError(CodeAIRateLimited, "the AI provider's request limit was reached")
 	case errors.Is(err, ErrAIRejected):
 		return domain.PermanentError(CodeAIRejected, "the AI provider rejected the request")
+	case errors.Is(err, ErrAIInvalidAnswer):
+		return domain.PermanentError(CodeAIInvalidOutput, "the model did not return a complete answer")
 	default:
 		return domain.RetryableError(CodeAIUnavailable, "the AI provider could not be reached or failed")
 	}

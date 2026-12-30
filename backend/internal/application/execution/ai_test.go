@@ -81,6 +81,7 @@ func TestRunAIClassifiesProviderErrors(t *testing.T) {
 		{"timeout", fmt.Errorf("call model: %w", context.DeadlineExceeded), CodeAITimeout, domain.ErrorRetryable},
 		{"rate limit", fmt.Errorf("status 429: %w", ErrAIRateLimited), CodeAIRateLimited, domain.ErrorRetryable},
 		{"rejected", fmt.Errorf("status 403: %w", ErrAIRejected), CodeAIRejected, domain.ErrorPermanent},
+		{"unusable answer", fmt.Errorf("cut: %w", ErrAIInvalidAnswer), CodeAIInvalidOutput, domain.ErrorPermanent},
 		{"anything else", errBoom, CodeAIUnavailable, domain.ErrorRetryable},
 	}
 	for _, tt := range tests {

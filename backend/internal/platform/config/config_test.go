@@ -99,6 +99,8 @@ func TestLoadRejectsInvalidValues(t *testing.T) {
 		{"worker concurrency not a number", required(map[string]string{"WORKER_CONCURRENCY": "two"}), "WORKER_CONCURRENCY must be an integer between 0 and 8"},
 		{"negative worker concurrency", required(map[string]string{"WORKER_CONCURRENCY": "-1"}), "WORKER_CONCURRENCY"},
 		{"too many workers", required(map[string]string{"WORKER_CONCURRENCY": "9"}), "WORKER_CONCURRENCY"},
+		{"unknown AI provider", required(map[string]string{"AI_PROVIDER": "openai"}), "AI_PROVIDER"},
+		{"gemini without a key", required(map[string]string{"AI_PROVIDER": "gemini", "GEMINI_API_KEY": " "}), "GEMINI_API_KEY is required"},
 		{"negative max session", required(map[string]string{"AUTH_MAX_SESSION": "-1h"}), "AUTH_MAX_SESSION must be positive"},
 	}
 
@@ -137,6 +139,32 @@ func TestLoadBaseDoesNotRequireAPISecrets(t *testing.T) {
 	}
 	if _, err := LoadBase(envFrom(nil)); err == nil || !strings.Contains(err.Error(), "DATABASE_URL") {
 		t.Errorf("error = %v, want missing DATABASE_URL", err)
+	}
+}
+
+func TestLoadAIProvider(t *testing.T) {
+	const key = "test-key-not-real"
+	tests := map[string]struct {
+		env                  map[string]string
+		provider, key, model string
+	}{
+		"mock by default, even with a key": {map[string]string{"GEMINI_API_KEY": key}, AIProviderMock, "", ""},
+		"explicit mock":                    {map[string]string{"AI_PROVIDER": "mock"}, AIProviderMock, "", ""},
+		"gemini": {map[string]string{"AI_PROVIDER": "gemini", "GEMINI_API_KEY": " " + key + "\r"},
+			AIProviderGemini, key, "gemini-3.5-flash-lite"},
+		"gemini with another model": {map[string]string{"AI_PROVIDER": "gemini", "GEMINI_API_KEY": key, "GEMINI_MODEL": "other"},
+			AIProviderGemini, key, "other"},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			cfg, err := Load(envFrom(required(tt.env)))
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			if cfg.AIProvider != tt.provider || cfg.GeminiAPIKey != tt.key || cfg.GeminiModel != tt.model {
+				t.Errorf("provider, key, model = %q, %q, %q", cfg.AIProvider, cfg.GeminiAPIKey, cfg.GeminiModel)
+			}
+		})
 	}
 }
 

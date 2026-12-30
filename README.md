@@ -107,7 +107,7 @@ The public demo will use fictional data, fixed sample workflows, controlled endp
 
 ## Local development
 
-> The backend exposes authentication, workflow authoring (create, version, publish, pause, resume, archive) and execution (manual runs, webhooks, history, cancellation) over HTTP. Workflows can use the manual and webhook triggers, `data.transform`, `logic.condition`, `action.http`, and `ai.classify` and `ai.extract` with simulated (mock) answers for now; a real AI provider, workflow drafts and MCP come later in Milestone 4. The frontend covers sign-in, workspace selection, the workflow dashboard, the visual editor, webhook setup, manual runs and the execution history with its timeline.
+> The backend exposes authentication, workflow authoring (create, version, publish, pause, resume, archive) and execution (manual runs, webhooks, history, cancellation) over HTTP. Workflows can use the manual and webhook triggers, `data.transform`, `logic.condition`, `action.http`, and `ai.classify` and `ai.extract` with simulated (mock) answers by default or, for local development, the Gemini API; workflow drafts and MCP come later in Milestone 4. The frontend covers sign-in, workspace selection, the workflow dashboard, the visual editor, webhook setup, manual runs and the execution history with its timeline.
 
 ### Prerequisites
 
@@ -285,6 +285,9 @@ Schema changes are versioned SQL files in `backend/internal/adapters/postgres/mi
 | `SHUTDOWN_TIMEOUT` | `10s` | Grace period for in-flight requests and execution jobs on shutdown |
 | `WORKER_CONCURRENCY` | `2` | Execution workers inside the API process (0–8). `0` turns the worker off, for example to run API-only instances |
 | `HTTP_EGRESS_ALLOWED_CIDRS` | — (none) | Comma-separated non-public CIDR ranges that `action.http` nodes may call, for development (for example a mock service on the Compose network). Ports stay limited to 80, 443, 8080 and 8443; `/0` ranges are rejected, and the API logs a warning at startup when any range is set |
+| `AI_PROVIDER` | `mock` | Who answers the `ai.*` nodes: `mock` (simulated, offline) or `gemini` (local development only; the API logs a warning at startup) |
+| `GEMINI_API_KEY` | — (required with `gemini`) | Gemini API key. Never logged, and never set in a public deployment |
+| `GEMINI_MODEL` | `gemini-3.5-flash-lite` | Gemini model that answers |
 | `JWT_SIGNING_KEY` | — (required by the API) | HMAC key that signs access tokens; at least 32 random bytes. Never logged. Not needed by `migrate` or `bootstrap` |
 | `AUTH_TOKEN_TTL` | `30m` | Lifetime of each access token |
 | `AUTH_MAX_SESSION` | `8h` | Maximum time since login; after it, renewing fails and the user must log in again |
@@ -303,7 +306,7 @@ Schema changes are versioned SQL files in `backend/internal/adapters/postgres/mi
 
 - No paid API credentials are used by the public demo.
 - `MockAIProvider` is the default provider for public demonstrations and automated tests.
-- Gemini API may be used only for controlled local development while respecting the provider's current Free Tier limits and terms.
+- Gemini API may be used only for controlled local development while respecting the provider's current Free Tier limits and terms. On the Free Tier, Google may use the content sent to it and human reviewers may read it: use fictional data only.
 - Ollama is an optional local alternative and is not a hardware prerequisite.
 - API keys and encryption keys must remain outside source control and browser bundles.
 

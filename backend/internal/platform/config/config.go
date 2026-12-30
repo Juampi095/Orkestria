@@ -24,6 +24,13 @@ const (
 	// por defecto acepta 100 en total.
 	defaultWorkerConcurrency = 2
 	maxWorkerConcurrency     = 8
+	defaultGeminiModel       = "gemini-3.5-flash-lite"
+)
+
+// Valores de AI_PROVIDER.
+const (
+	AIProviderMock   = "mock"
+	AIProviderGemini = "gemini"
 )
 
 // Base es lo que necesita cualquier proceso que habla con la base: el API y
@@ -36,7 +43,7 @@ type Base struct {
 }
 
 // Config contiene la configuración validada del proceso API.
-// JWTSigningKey es secreta: nunca debe loguearse.
+// JWTSigningKey y GeminiAPIKey son secretas: nunca deben loguearse.
 type Config struct {
 	Base
 	HTTPAddr        string
@@ -51,6 +58,13 @@ type Config struct {
 	// por ejemplo un servicio de prueba en la red de Docker Compose. Vacío
 	// por defecto; no abre puertos.
 	HTTPEgressAllowedCIDRs []netip.Prefix
+	// AIProvider es quién responde los nodos de IA. Por defecto, el simulado:
+	// usar un modelo real, que recibe los datos de los workflows, tiene que
+	// ser una decisión explícita (ADR-009).
+	AIProvider string
+	// GeminiAPIKey y GeminiModel solo se usan con AIProviderGemini.
+	GeminiAPIKey string
+	GeminiModel  string
 }
 
 // LoadBase construye la configuración común a partir de getenv.
@@ -83,6 +97,7 @@ func Load(getenv func(string) string) (Config, error) {
 	if v := getenv("HTTP_ADDR"); v != "" {
 		cfg.HTTPAddr = v
 	}
+	loadAI(getenv, &cfg, &errs)
 	// El largo mínimo lo valida security.NewTokenSigner al arrancar.
 	if len(cfg.JWTSigningKey) == 0 {
 		errs = append(errs, errors.New("JWT_SIGNING_KEY is required (at least 32 random bytes, e.g. openssl rand -base64 48)"))
@@ -91,6 +106,28 @@ func Load(getenv func(string) string) (Config, error) {
 		return Config{}, errors.Join(errs...)
 	}
 	return cfg, nil
+}
+
+// loadAI lee qué proveedor de IA usar. Los errores no citan la credencial.
+func loadAI(getenv func(string) string, cfg *Config, errs *[]error) {
+	cfg.AIProvider = AIProviderMock
+	if v := getenv("AI_PROVIDER"); v != "" {
+		cfg.AIProvider = v
+	}
+	switch cfg.AIProvider {
+	case AIProviderMock:
+	case AIProviderGemini:
+		cfg.GeminiAPIKey = strings.TrimSpace(getenv("GEMINI_API_KEY"))
+		if cfg.GeminiAPIKey == "" {
+			*errs = append(*errs, errors.New("GEMINI_API_KEY is required when AI_PROVIDER is gemini"))
+		}
+		cfg.GeminiModel = defaultGeminiModel
+		if v := getenv("GEMINI_MODEL"); v != "" {
+			cfg.GeminiModel = v
+		}
+	default:
+		*errs = append(*errs, fmt.Errorf("AI_PROVIDER %q is invalid: use mock or gemini", cfg.AIProvider))
+	}
 }
 
 func loadBase(getenv func(string) string, errs *[]error) Base {

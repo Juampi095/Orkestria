@@ -17,6 +17,7 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/Juampi095/Orkestria/backend/internal/adapters/ai/gemini"
 	"github.com/Juampi095/Orkestria/backend/internal/adapters/ai/mock"
 	"github.com/Juampi095/Orkestria/backend/internal/adapters/egress"
 	"github.com/Juampi095/Orkestria/backend/internal/adapters/httpapi"
@@ -114,7 +115,7 @@ func run(ctx context.Context, logger *slog.Logger, level *slog.LevelVar) error {
 				slog.Any("http_egress_allowed_cidrs", allowed))
 		}
 		httpClient := egress.NewDoer(egress.NewClient(egress.NewPolicy(cfg.HTTPEgressAllowedCIDRs)))
-		processors, reaper := newEngines(cfg.WorkerConcurrency, pool, httpClient, mock.Provider{}, logger)
+		processors, reaper := newEngines(cfg.WorkerConcurrency, pool, httpClient, newAIProvider(cfg, logger), logger)
 		wg.Go(func() {
 			worker.Run(ctx, logger, processors, reaper, worker.Config{
 				PollInterval:    workerPollInterval,
@@ -133,6 +134,18 @@ func run(ctx context.Context, logger *slog.Logger, level *slog.LevelVar) error {
 	}
 	logger.Info("shutdown complete")
 	return nil
+}
+
+// newAIProvider elige el proveedor de IA configurado. El cliente de Gemini es
+// el de egress sin excepciones: sin proxy ni redirects y con TLS 1.2 o más.
+func newAIProvider(cfg config.Config, logger *slog.Logger) appexec.AIProvider {
+	if cfg.AIProvider != config.AIProviderGemini {
+		return mock.Provider{}
+	}
+	// Es solo para desarrollo con datos de prueba: que se vea si está activo.
+	logger.Warn("AI nodes send their input to the Gemini API; use fictional data only",
+		slog.String("model", cfg.GeminiModel))
+	return gemini.New(egress.NewClient(egress.NewPolicy(nil)), cfg.GeminiAPIKey, cfg.GeminiModel)
 }
 
 // newEngines arma un motor por worker, cada uno con su WorkerID, y uno más
