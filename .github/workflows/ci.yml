@@ -49,7 +49,7 @@ jobs:
         run: make backend-vet
       # La action solo instala el binario (versión fijada); lo corre el Makefile.
       - name: Install golangci-lint
-        uses: golangci/golangci-lint-action@v9
+        uses: golangci/golangci-lint-action@v10
         with:
           version: v2.16.0
           install-only: true
